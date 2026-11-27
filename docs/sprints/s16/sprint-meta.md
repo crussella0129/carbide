@@ -11,3 +11,4 @@
 - **Summary:** Implement byte-driven CSV and `.xlsx` spreadsheet import (`csv` + `calamine`) across `carbide-store`, `WorkbookEngine`, and `carbide-ui` File menu (`INT-0006`).
 - **Intents:** [INT-0006](../../intents/INT-0006-csv-and-xlsx-import.md)
 - **Completion evidence:** INT-0006 realized: byte-driven CSV and .xlsx import across carbide-store, carbide-formula, and carbide-ui (native + wasm32); 6/6 CI run #45949651858 green
+- **Checkpoint:** https://github.com/crussella0129/carbide/pull/209
