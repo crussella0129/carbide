@@ -362,3 +362,11 @@
 - **Completed:** 2026-11-27T05:46:40Z
 - **Files modified:** apps/carbide-ui/Cargo.lock, apps/carbide-ui/src/ribbon.rs, apps/carbide-ui/src/app/mod.rs, apps/carbide-ui/src/app/demos.rs, apps/carbide-ui/src/app/commands.rs, apps/carbide-ui/src/app/io.rs
 - **Commit:** `f90cfdd6b5dfa0479f7758513a3186478411beac`
+
+
+## T-001 (sprint 17)
+- **Description:** Implement `WorkbookEngine::{add_voronoi_seed, remove_voronoi_seed, set_voronoi_bounds}` with shared `apply_voronoi_config` (atomic validation before mutation, sheet-scoped `self.native` invalidation, and sheet-scoped volatile/DAG evaluation preserving sibling sheets), `remap_voronoi_formula_refs` (compacting `V(n)` and `V(a):V(b)` refs with `REF_DELETED` invalidation), and full unit + `.crbd` v2 persistence + native cache tests across default, `--features native`, and `--features python`.
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:33:00Z
+- **Files modified:** crates/carbide-formula/src/engine.rs, crates/carbide-formula/tests/persistence.rs
+- **Commit:** PENDING

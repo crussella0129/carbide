@@ -521,3 +521,77 @@ fn replace_sheet_cells_clears_stale_native_programs() {
         CellValue::Number(1000.0)
     );
 }
+
+#[test]
+fn voronoi_edits_preserve_sibling_volatile_and_roundtrip_crbd() {
+    let mut eng = WorkbookEngine::new();
+    eng.new_workbook();
+    let hx = eng.add_sheet("Hex Game", LatticeKind::HexPointy);
+    eng.set_cell(hx, "H(2,2)", Some("=RANDBETWEEN(1, 1000000)"))
+        .unwrap();
+    let hex_before = eng.get_cell(hx, "H(2,2)").unwrap().value;
+
+    let vs = eng.add_sheet("Voronoi", LatticeKind::Voronoi);
+    eng.set_voronoi_seeds(vs, vec![[-20.0, 0.0], [20.0, 0.0], [0.0, 20.0]])
+        .unwrap();
+    eng.set_cell(vs, "V(0)", Some("10")).unwrap();
+    eng.set_cell(vs, "V(1)", Some("20")).unwrap();
+    eng.set_cell(vs, "V(2)", Some("=V(0)+V(1)")).unwrap();
+
+    // Add seed -> remove middle seed V(1) -> edit bounds -> sibling Hex untouched.
+    let added = eng.add_voronoi_seed(vs, [0.0, -30.0]).unwrap();
+    assert_eq!(added.0, 3);
+    eng.set_cell(vs, "V(3)", Some("=V(2)")).unwrap();
+    eng.remove_voronoi_seed(vs, 1).unwrap();
+    eng.set_voronoi_bounds(vs, [-60.0, -60.0, 60.0, 60.0])
+        .unwrap();
+
+    assert_eq!(eng.get_cell(hx, "H(2,2)").unwrap().value, hex_before);
+    // Deleted ref V(1) in old V(2) (now V(1)) -> #REF!, propagated into new V(2).
+    assert_eq!(
+        eng.get_cell(vs, "V(1)").unwrap().value,
+        CellValue::Error(carbide_core::CellError::Ref)
+    );
+    assert_eq!(
+        eng.get_cell(vs, "V(2)").unwrap().value,
+        CellValue::Error(carbide_core::CellError::Ref)
+    );
+
+    let bytes = eng.save_bytes(&carbide_store::UiState::default()).unwrap();
+    let mut reopened = WorkbookEngine::new();
+    reopened.open_bytes(&bytes).unwrap();
+    let lat = reopened.voronoi_lattice(vs).unwrap();
+    assert_eq!(lat.len(), 3);
+    assert_eq!(lat.bounds.min.x, -60.0);
+    assert_eq!(lat.bounds.max.y, 60.0);
+    assert_eq!(
+        reopened.get_cell(vs, "V(1)").unwrap().value,
+        CellValue::Error(carbide_core::CellError::Ref)
+    );
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn remove_voronoi_seed_clears_stale_native_programs() {
+    let mut eng = WorkbookEngine::new();
+    eng.new_workbook();
+    let vs = eng.add_sheet("Voronoi", LatticeKind::Voronoi);
+    eng.set_voronoi_seeds(vs, vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]])
+        .unwrap();
+    eng.set_cell(vs, "V(0)", Some("=100")).unwrap();
+    eng.set_cell(vs, "V(1)", Some("=10")).unwrap();
+    eng.set_cell(vs, "V(2)", Some("=V(0) + 5")).unwrap();
+    eng.promote_native(vs, "V(2)").unwrap();
+    assert_eq!(
+        eng.get_cell(vs, "V(2)").unwrap().value,
+        CellValue::Number(105.0)
+    );
+
+    // Deleting V(0) moves old V(1) (=10) into V(0) and old V(2) into V(1) (`=REF_DELETED + 5`).
+    // Stale cdylib would read new V(0)=10 and compute 15.0 instead of #REF!.
+    eng.remove_voronoi_seed(vs, 0).unwrap();
+    assert_eq!(
+        eng.get_cell(vs, "V(1)").unwrap().value,
+        CellValue::Error(carbide_core::CellError::Ref)
+    );
+}
