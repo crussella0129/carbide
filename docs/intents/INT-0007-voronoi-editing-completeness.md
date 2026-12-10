@@ -2,12 +2,12 @@
 
 <!-- sprint-loop-intent-v2 -->
 - **Intent ID:** INT-0007
-- **State:** active
+- **State:** realized
 - **Work evidence:** [Sprint 17 build-plan.md](../sprints/s17/sprint-plans/build-plan.md) (`T-001`–`T-004`)
-- **Completion evidence:** none
-- **Code evidence:** none
-- **Test evidence:** none
-- **Documentation evidence:** none
+- **Completion evidence:** [T-001 (sprint 17)](../work/completed-tasks.md#t-001-sprint-17), [T-002 (sprint 17)](../work/completed-tasks.md#t-002-sprint-17), [T-003 (sprint 17)](../work/completed-tasks.md#t-003-sprint-17), [T-004 (sprint 17)](../work/completed-tasks.md#t-004-sprint-17)
+- **Code evidence:** [crates/carbide-formula/src/engine.rs](../../crates/carbide-formula/src/engine.rs) (`767baec`), [apps/carbide-ui/src/app/voronoi_helpers.rs](../../apps/carbide-ui/src/app/voronoi_helpers.rs) (`04b342d`, `0d4b30e`), [apps/carbide-ui/src/ribbon.rs](../../apps/carbide-ui/src/ribbon.rs) (`9aa9997`), [apps/carbide-ui/src/app/mod.rs](../../apps/carbide-ui/src/app/mod.rs) (`9aa9997`), [apps/carbide-ui/src/app/demos.rs](../../apps/carbide-ui/src/app/demos.rs) (`9aa9997`), [apps/carbide-ui/src/app/commands.rs](../../apps/carbide-ui/src/app/commands.rs) (`9aa9997`), [apps/carbide-ui/src/app/dialogs.rs](../../apps/carbide-ui/src/app/dialogs.rs) (`9aa9997`, `0d4b30e`), [apps/carbide-ui/src/app/render_voronoi.rs](../../apps/carbide-ui/src/app/render_voronoi.rs) (`0d4b30e`), [apps/carbide-ui/src/app/io.rs](../../apps/carbide-ui/src/app/io.rs) (`0d4b30e`)
+- **Test evidence:** [Sprint 17 test-report.md](../sprints/s17/sprint-tests/test-report.md), [Sprint 17 critique.md](../sprints/s17/sprint-tests/critique.md), [crates/carbide-formula/tests/persistence.rs](../../crates/carbide-formula/tests/persistence.rs) (`767baec`), [GitHub Actions CI run #48596200552](https://github.com/crussella0129/carbide/actions/runs/48596200552) (6/6 jobs `success` on `cb60390`)
+- **Documentation evidence:** [Sprint 17 research-report.md](../sprints/s17/sprint-research/research-report.md), [Sprint 17 build-plan.md](../sprints/s17/sprint-plans/build-plan.md), [Sprint 17 test-plan.md](../sprints/s17/sprint-plans/test-plan.md)
 
 ## Intent
 Deliver the second post-rename product capability deferred in ADR-012 / ADR-014 and tracked in [INT-0005](INT-0005-post-rename-product-roadmap.md): complete interactive Voronoi tessellation editing across `carbide-formula` (`WorkbookEngine`) and `apps/carbide-ui` — adding and deleting seeds (with index compaction and formula reference remapping), editing custom bounding rectangles, and zoom-aware coordinate/drag/widget pop-out rendering without breaking `.crbd` `FORMAT_VERSION` (`2`).
@@ -31,3 +31,4 @@ ADR-012 established `Sheet.lattice_config = Some(LatticeConfig::Voronoi(VoronoiC
 - 2026-12-10: split from `INT-0005` item 2 (ADR-012 / ADR-014 deferred item) as `proposed` during Sprint 17 Research Phase.
 - 2026-12-10: `proposed` → `planned` (Sprint 17 Plan Phase: `T-001`–`T-004` in `docs/sprints/s17/sprint-plans/build-plan.md`).
 - 2026-12-10: `planned` → `active` (Sprint 17 Build Phase started).
+- 2026-12-10: `active` → `realized` (Sprint 17 Test & Loop closeout; Test Critic `proceed-with-caveats` with `C-001` fixed; CI run `#48596200552` 6/6 `success` on `cb60390`).
