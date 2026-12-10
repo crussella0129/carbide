@@ -393,4 +393,4 @@
 - **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
 - **Completed:** 2026-12-10T16:42:30Z
 - **Files modified:** apps/carbide-ui/src/app/render_voronoi.rs, apps/carbide-ui/src/app/io.rs, apps/carbide-ui/src/app/voronoi_helpers.rs, apps/carbide-ui/src/app/dialogs.rs
-- **Commit:** PENDING
+- **Commit:** `0d4b30e1dd837049519437ce6b3cb3a7db870a32`
