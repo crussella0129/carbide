@@ -369,4 +369,4 @@
 - **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
 - **Completed:** 2026-12-10T16:33:00Z
 - **Files modified:** crates/carbide-formula/src/engine.rs, crates/carbide-formula/tests/persistence.rs
-- **Commit:** PENDING
+- **Commit:** `767baec4e5c8010b1591c7935b6201881c71f13e`
