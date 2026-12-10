@@ -386,3 +386,11 @@
 - **Completed:** 2026-12-10T16:40:30Z
 - **Files modified:** apps/carbide-ui/src/ribbon.rs, apps/carbide-ui/src/app/mod.rs, apps/carbide-ui/src/app/demos.rs, apps/carbide-ui/src/app/dialogs.rs, apps/carbide-ui/src/app/commands.rs
 - **Commit:** `9aa9997bfff9790223e711c3c581ce861ce7a67b`
+
+
+## T-004 (sprint 17)
+- **Description:** Project Voronoi rendering and interactions (`cell_under`, hover tooltips, bounds rectangle stroke, cell polygons/text/notes/selections/cut-marquees, marquee drag via `cells_in_screen_rect_vp`, widget placement via `pop_out_widget_center_scaled`, seed handles via `apply_seed_drag_scaled`, and in-cell edit overlay) through `VoronoiViewport` in `render_voronoi.rs`, add `Ctrl + scroll` zoom, click-to-place add-seed suppression of widgets/handles/marquee/select/formula mode, exact secondary-click context-menu actions (`Add seed here`, `Delete seed V(k)`, `Edit bounds…`), and `rebind_sheet_ids` selection clamping/dialog reset in `io.rs` (324/324 UI tests, `wasm32-unknown-unknown` clippy `-D warnings` + build clean, max 819 lines, zero `allow`s).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:42:30Z
+- **Files modified:** apps/carbide-ui/src/app/render_voronoi.rs, apps/carbide-ui/src/app/io.rs, apps/carbide-ui/src/app/voronoi_helpers.rs, apps/carbide-ui/src/app/dialogs.rs
+- **Commit:** PENDING

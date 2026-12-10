@@ -464,10 +464,10 @@ impl CarbideApp {
                             Err(e) => self.voronoi_bounds_error = Some(e),
                         }
                     }
-                    if ui.button("Reset default").clicked() {
-                        if self.apply_voronoi_bounds([-200.0, -200.0, 200.0, 200.0]) {
-                            close_now = true;
-                        }
+                    if ui.button("Reset default").clicked()
+                        && self.apply_voronoi_bounds([-200.0, -200.0, 200.0, 200.0])
+                    {
+                        close_now = true;
                     }
                 });
             });

@@ -378,9 +378,22 @@ impl CarbideApp {
                         // engine config so dragged/persisted seeds show up
                         // (ADR-012 single source of truth).
                         self.voronoi_lattice = synced_voronoi_lattice(&self.engine, *sid);
+                        let clamped = self
+                            .voronoi
+                            .selection
+                            .cursor
+                            .0
+                            .min((self.voronoi_lattice.len() as u32).saturating_sub(1));
+                        self.voronoi.selection.collapse_to(VoronoiCoord(clamped));
                         // T-010 (C-005): the seed count may have changed —
-                        // clear the visit history to avoid stale OOR refs.
+                        // clear visit history, marquee, and Voronoi dialogs/modes.
                         self.voronoi_visit_history.clear();
+                        self.voronoi_marquee_start = None;
+                        self.voronoi_add_seed_mode = false;
+                        self.voronoi_bounds_open = false;
+                        self.voronoi_bounds_error = None;
+                        self.voronoi_context_pos = None;
+                        self.voronoi_context_cell = None;
                     }
                     _ => {}
                 }

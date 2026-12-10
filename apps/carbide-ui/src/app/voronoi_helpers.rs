@@ -172,13 +172,13 @@ pub(super) fn apply_seed_drag_scaled(
     bounds: [f32; 4],
     scale: f32,
 ) -> Vec<[f32; 2]> {
-    let inv = 1.0 / scale.max(1e-4);
-    apply_seed_drag(
-        seeds,
-        idx,
-        [screen_delta[0] * inv, screen_delta[1] * inv],
-        bounds,
-    )
+    let vp = VoronoiViewport {
+        origin: egui::Pos2::ZERO,
+        bounds_center: Point2::ZERO,
+        scale,
+    };
+    let delta = vp.screen_delta_to_lattice(egui::vec2(screen_delta[0], screen_delta[1]));
+    apply_seed_drag(seeds, idx, delta, bounds)
 }
 
 /// The Voronoi render cache for `sid`, read from the engine (the single
@@ -364,6 +364,7 @@ pub(super) fn voronoi_advance_step(
     Some(pick)
 }
 
+#[cfg(test)]
 pub(super) fn cells_in_screen_rect(
     lattice: &VoronoiLattice,
     screen_rect: egui::Rect,
