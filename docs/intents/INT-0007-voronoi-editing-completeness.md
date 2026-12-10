@@ -2,7 +2,7 @@
 
 <!-- sprint-loop-intent-v2 -->
 - **Intent ID:** INT-0007
-- **State:** planned
+- **State:** active
 - **Work evidence:** [Sprint 17 build-plan.md](../sprints/s17/sprint-plans/build-plan.md) (`T-001`–`T-004`)
 - **Completion evidence:** none
 - **Code evidence:** none
@@ -30,3 +30,4 @@ ADR-012 established `Sheet.lattice_config = Some(LatticeConfig::Voronoi(VoronoiC
 ## Transition history
 - 2026-12-10: split from `INT-0005` item 2 (ADR-012 / ADR-014 deferred item) as `proposed` during Sprint 17 Research Phase.
 - 2026-12-10: `proposed` → `planned` (Sprint 17 Plan Phase: `T-001`–`T-004` in `docs/sprints/s17/sprint-plans/build-plan.md`).
+- 2026-12-10: `planned` → `active` (Sprint 17 Build Phase started).
