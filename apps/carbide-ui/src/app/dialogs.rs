@@ -410,6 +410,70 @@ impl CarbideApp {
         self.note_open &= open;
     }
 
+    /// Floating dialog to view and edit the active Voronoi sheet's bounds
+    /// `[min_x, min_y, max_x, max_y]`.
+    pub(super) fn voronoi_bounds_window(&mut self, ctx: &egui::Context) {
+        if !self.voronoi_bounds_open {
+            return;
+        }
+        if self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+            self.voronoi_bounds_open = false;
+            return;
+        }
+        let mut open = self.voronoi_bounds_open;
+        let mut close_now = false;
+        egui::Window::new("Voronoi bounds")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Min X:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.voronoi_bounds_draft.min_x)
+                            .desired_width(72.0),
+                    );
+                    ui.label("Max X:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.voronoi_bounds_draft.max_x)
+                            .desired_width(72.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Min Y:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.voronoi_bounds_draft.min_y)
+                            .desired_width(72.0),
+                    );
+                    ui.label("Max Y:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.voronoi_bounds_draft.max_y)
+                            .desired_width(72.0),
+                    );
+                });
+                if let Some(err) = &self.voronoi_bounds_error {
+                    ui.label(egui::RichText::new(err).color(ui.visuals().error_fg_color));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        match self.voronoi_bounds_draft.parse() {
+                            Ok(bounds) => {
+                                if self.apply_voronoi_bounds(bounds) {
+                                    close_now = true;
+                                }
+                            }
+                            Err(e) => self.voronoi_bounds_error = Some(e),
+                        }
+                    }
+                    if ui.button("Reset default").clicked() {
+                        if self.apply_voronoi_bounds([-200.0, -200.0, 200.0, 200.0]) {
+                            close_now = true;
+                        }
+                    }
+                });
+            });
+        self.voronoi_bounds_open = open && !close_now;
+    }
+
     /// Read the note text for `cell` on whichever sheet it belongs to.
     pub(super) fn note_text(&self, cell: CellId) -> &str {
         match cell {

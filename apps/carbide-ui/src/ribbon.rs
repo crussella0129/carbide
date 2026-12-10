@@ -109,6 +109,40 @@ pub enum RibbonAction {
     /// Toggle the Voronoi sheet's frozen-seeds flag (ADR-014). Locks /
     /// unlocks the seed-handle drag + proximity-fade.
     ToggleVoronoiFreeze,
+    /// Toggle click-to-place Voronoi seed addition mode.
+    VoronoiAddSeed,
+    /// Delete the selected (or right-clicked) Voronoi seed.
+    VoronoiDeleteSeed,
+    /// Open the floating Voronoi bounds editor window.
+    VoronoiEditBounds,
+    /// Zoom in on the Voronoi canvas.
+    VoronoiZoomIn,
+    /// Zoom out on the Voronoi canvas.
+    VoronoiZoomOut,
+    /// Reset the Voronoi canvas zoom factor to 100%.
+    VoronoiZoomReset,
+}
+
+/// UI state passed into the contextual `Voronoi` ribbon group.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoronoiRibbonState {
+    pub active: bool,
+    pub frozen: bool,
+    pub add_seed_armed: bool,
+    pub can_delete: bool,
+    pub zoom: f32,
+}
+
+impl Default for VoronoiRibbonState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            frozen: false,
+            add_seed_armed: false,
+            can_delete: false,
+            zoom: 1.0,
+        }
+    }
 }
 
 /// The number formats the ribbon's combo offers, with display labels. The
@@ -187,7 +221,7 @@ const GROUP_WIDTHS: &[f32] = &[
     184.0, // Cells (Clear, Conditional…, Checkbox)
     78.0,  // Data (AutoSum)
     92.0,  // View (?, Theme)
-    138.0, // Voronoi (contextual — hidden when active sheet isn't Voronoi)
+    350.0, // Voronoi (contextual — hidden when active sheet isn't Voronoi)
 ];
 
 /// Width reserved at the right edge for the "More ⋮" overflow menu.
@@ -529,27 +563,72 @@ fn group_view(ui: &mut egui::Ui) -> Option<RibbonAction> {
 }
 
 /// Contextual Voronoi group — only rendered when the active sheet is the
-/// Voronoi tab. Holds the "Freeze Seeds" toggle (ADR-014). The button's
-/// visual state reflects the current freeze flag so the user can see at a
-/// glance whether the tessellation is locked.
-fn group_voronoi(ui: &mut egui::Ui, frozen: bool) -> Option<RibbonAction> {
+/// Voronoi tab. Surfaces seed add/delete, bounds editing, freeze toggle
+/// (ADR-014), and Voronoi canvas zoom controls.
+fn group_voronoi(ui: &mut egui::Ui, v: VoronoiRibbonState) -> Option<RibbonAction> {
     let mut action = None;
-    let label = if frozen {
+    let mut add_btn = egui::Button::new("+ Seed");
+    if v.add_seed_armed && !v.frozen {
+        add_btn = add_btn.fill(egui::Color32::from_rgb(70, 120, 220));
+    }
+    if ui
+        .add_enabled(!v.frozen, add_btn)
+        .on_hover_text("Add a new seed by clicking inside the Voronoi bounds")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiAddSeed);
+    }
+    if ui
+        .add_enabled(!v.frozen && v.can_delete, egui::Button::new("Delete"))
+        .on_hover_text("Delete the selected Voronoi seed and compact formulas")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiDeleteSeed);
+    }
+    if ui
+        .add_enabled(!v.frozen, egui::Button::new("Bounds…"))
+        .on_hover_text("Edit the Voronoi sheet bounding box")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiEditBounds);
+    }
+    let label = if v.frozen {
         "Unfreeze Seeds"
     } else {
         "Freeze Seeds"
     };
-    let mut btn = egui::Button::new(label);
-    if frozen {
-        // Highlight when active so the user can see the lock.
-        btn = btn.fill(egui::Color32::from_rgb(70, 120, 220));
+    let mut freeze_btn = egui::Button::new(label);
+    if v.frozen {
+        freeze_btn = freeze_btn.fill(egui::Color32::from_rgb(70, 120, 220));
     }
     if ui
-        .add(btn)
-        .on_hover_text("Lock the Voronoi tessellation (hides seed handles, suppresses drag)")
+        .add(freeze_btn)
+        .on_hover_text("Lock the Voronoi tessellation (hides seed handles, suppresses edits)")
         .clicked()
     {
         action = Some(RibbonAction::ToggleVoronoiFreeze);
+    }
+    if ui
+        .button("−")
+        .on_hover_text("Zoom out Voronoi canvas")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiZoomOut);
+    }
+    let pct = format!("{}%", (v.zoom * 100.0).round() as i32);
+    if ui
+        .button(pct)
+        .on_hover_text("Reset Voronoi zoom to 100%")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiZoomReset);
+    }
+    if ui
+        .button("+")
+        .on_hover_text("Zoom in Voronoi canvas")
+        .clicked()
+    {
+        action = Some(RibbonAction::VoronoiZoomIn);
     }
     action
 }
@@ -591,8 +670,7 @@ pub fn ribbon(
     can_undo: bool,
     can_redo: bool,
     painter_armed: bool,
-    voronoi_active: bool,
-    voronoi_frozen: bool,
+    voronoi: VoronoiRibbonState,
 ) -> Option<RibbonAction> {
     let mut action: Option<RibbonAction> = None;
     let avail = ui.available_width();
@@ -601,7 +679,7 @@ pub fn ribbon(
     let widths: Vec<f32> = GROUP_WIDTHS
         .iter()
         .enumerate()
-        .map(|(i, &w)| if i == 10 && !voronoi_active { 0.0 } else { w })
+        .map(|(i, &w)| if i == 10 && !voronoi.active { 0.0 } else { w })
         .collect();
     let visible = fit_count(&widths, avail);
 
@@ -629,9 +707,9 @@ pub fn ribbon(
                 7 => emit(ribbon_group(ui, "Cells", group_cells)),
                 8 => emit(ribbon_group(ui, "Data", group_data)),
                 9 => emit(ribbon_group(ui, "View", group_view)),
-                10 if voronoi_active => emit(ribbon_group(ui, "Voronoi", |ui| {
-                    group_voronoi(ui, voronoi_frozen)
-                })),
+                10 if voronoi.active => {
+                    emit(ribbon_group(ui, "Voronoi", |ui| group_voronoi(ui, voronoi)))
+                }
                 _ => {}
             }
         }
@@ -650,7 +728,7 @@ pub fn ribbon(
                         7 => "Cells",
                         8 => "Data",
                         9 => "View",
-                        10 if voronoi_active => "Voronoi",
+                        10 if voronoi.active => "Voronoi",
                         _ => "",
                     };
                     if title.is_empty() {
@@ -670,7 +748,7 @@ pub fn ribbon(
                             7 => group_cells(ui),
                             8 => group_data(ui),
                             9 => group_view(ui),
-                            10 if voronoi_active => group_voronoi(ui, voronoi_frozen),
+                            10 if voronoi.active => group_voronoi(ui, voronoi),
                             _ => None,
                         };
                         if let Some(a) = a {

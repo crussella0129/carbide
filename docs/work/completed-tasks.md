@@ -378,3 +378,11 @@
 - **Completed:** 2026-12-10T16:36:10Z
 - **Files modified:** apps/carbide-ui/src/app/voronoi_helpers.rs
 - **Commit:** `04b342dd0dfe1f9055af8ed1f46c9757c629d399`
+
+
+## T-003 (sprint 17)
+- **Description:** Wire `VoronoiRibbonState`, contextual Voronoi ribbon controls (`+ Seed`, `Delete`, `Bounds…`, `Freeze Seeds`, `−`/`%`/`+` zoom via dedicated `RibbonAction::VoronoiZoom*`), `Voronoi bounds` dialog (`dialogs.rs`), add-seed mode banner (`mod.rs`), Escape/Freeze disarm, and `CarbideApp::{add_voronoi_seed_at, delete_voronoi_seed, apply_voronoi_bounds}` with full selection/history/marquee cleanup across `ribbon.rs`, `app/mod.rs`, `app/demos.rs`, `app/dialogs.rs`, and `app/commands.rs` (324/324 UI tests green).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:40:30Z
+- **Files modified:** apps/carbide-ui/src/ribbon.rs, apps/carbide-ui/src/app/mod.rs, apps/carbide-ui/src/app/demos.rs, apps/carbide-ui/src/app/dialogs.rs, apps/carbide-ui/src/app/commands.rs
+- **Commit:** PENDING
