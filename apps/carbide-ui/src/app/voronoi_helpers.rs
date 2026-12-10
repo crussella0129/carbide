@@ -8,6 +8,125 @@ use carbide_tess::{Lattice, Point2};
 use eframe::egui;
 
 use crate::clipboard::{Clipboard, PasteMode, SourceLattice};
+use crate::format::FormatMap;
+use crate::note::NoteMap;
+use crate::widget::Widgets;
+
+/// Minimum, maximum, and multiplicative step for user zoom on the Voronoi canvas.
+pub(super) const VORONOI_ZOOM_MIN: f32 = 0.25;
+pub(super) const VORONOI_ZOOM_MAX: f32 = 4.0;
+pub(super) const VORONOI_ZOOM_STEP: f32 = 1.25;
+
+/// Linear mapping between Voronoi lattice coordinates (inside custom
+/// `bounds`) and screen pixels inside `panel_rect`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct VoronoiViewport {
+    pub(super) origin: egui::Pos2,
+    pub(super) bounds_center: Point2,
+    pub(super) scale: f32,
+}
+
+impl VoronoiViewport {
+    /// Fit `bounds` inside `panel_rect` with padding and apply `user_zoom`,
+    /// guaranteeing a strictly positive finite `scale` even on zero-area panels.
+    pub(super) fn from_panel(
+        panel_rect: egui::Rect,
+        bounds: carbide_tess::Rect,
+        user_zoom: f32,
+    ) -> Self {
+        let bounds_center = Point2::new(
+            (bounds.min.x + bounds.max.x) * 0.5,
+            (bounds.min.y + bounds.max.y) * 0.5,
+        );
+        let bw = (bounds.max.x - bounds.min.x).max(1e-3);
+        let bh = (bounds.max.y - bounds.min.y).max(1e-3);
+        let pad = 24.0_f32;
+        let avail_w = (panel_rect.width() - 2.0 * pad).max(40.0);
+        let avail_h = (panel_rect.height() - 2.0 * pad).max(40.0);
+        let fit_scale = (avail_w / bw).min(avail_h / bh).clamp(0.1, 10.0);
+        let zoom = if user_zoom.is_finite() {
+            user_zoom.clamp(VORONOI_ZOOM_MIN, VORONOI_ZOOM_MAX)
+        } else {
+            1.0
+        };
+        let scale = (fit_scale * zoom).clamp(1e-4, 40.0);
+        Self {
+            origin: panel_rect.center(),
+            bounds_center,
+            scale,
+        }
+    }
+
+    pub(super) fn lattice_to_screen(&self, p: Point2) -> egui::Pos2 {
+        egui::pos2(
+            self.origin.x + (p.x - self.bounds_center.x) * self.scale,
+            self.origin.y + (p.y - self.bounds_center.y) * self.scale,
+        )
+    }
+
+    pub(super) fn screen_to_lattice(&self, p: egui::Pos2) -> Point2 {
+        let inv = 1.0 / self.scale.max(1e-4);
+        Point2::new(
+            self.bounds_center.x + (p.x - self.origin.x) * inv,
+            self.bounds_center.y + (p.y - self.origin.y) * inv,
+        )
+    }
+
+    pub(super) fn screen_delta_to_lattice(&self, d: egui::Vec2) -> [f32; 2] {
+        let inv = 1.0 / self.scale.max(1e-4);
+        [d.x * inv, d.y * inv]
+    }
+
+    pub(super) fn bounds_screen_rect(&self, bounds: carbide_tess::Rect) -> egui::Rect {
+        let min = self.lattice_to_screen(bounds.min);
+        let max = self.lattice_to_screen(bounds.max);
+        egui::Rect::from_two_pos(min, max)
+    }
+}
+
+/// Editable text draft for the floating `Voronoi bounds` dialog.
+#[derive(Debug, Clone, Default)]
+pub(super) struct VoronoiBoundsDraft {
+    pub(super) min_x: String,
+    pub(super) min_y: String,
+    pub(super) max_x: String,
+    pub(super) max_y: String,
+}
+
+impl VoronoiBoundsDraft {
+    pub(super) fn from_bounds(bounds: [f32; 4]) -> Self {
+        Self {
+            min_x: format!("{}", bounds[0]),
+            min_y: format!("{}", bounds[1]),
+            max_x: format!("{}", bounds[2]),
+            max_y: format!("{}", bounds[3]),
+        }
+    }
+
+    pub(super) fn parse(&self) -> Result<[f32; 4], String> {
+        let parse_one = |s: &str, label: &str| -> Result<f32, String> {
+            let v: f32 = s
+                .trim()
+                .parse()
+                .map_err(|_| format!("{label} must be a valid number"))?;
+            if !v.is_finite() {
+                return Err(format!("{label} must be finite"));
+            }
+            Ok(v)
+        };
+        let min_x = parse_one(&self.min_x, "Min X")?;
+        let min_y = parse_one(&self.min_y, "Min Y")?;
+        let max_x = parse_one(&self.max_x, "Max X")?;
+        let max_y = parse_one(&self.max_y, "Max Y")?;
+        if min_x >= max_x {
+            return Err("Min X must be strictly less than Max X".into());
+        }
+        if min_y >= max_y {
+            return Err("Min Y must be strictly less than Max Y".into());
+        }
+        Ok([min_x, min_y, max_x, max_y])
+    }
+}
 
 /// The `V(N)` address string for a Voronoi coord — matches the
 /// canonical form `carbide-tess`'s voronoi lattice emits.
@@ -20,15 +139,10 @@ pub(super) fn voronoi_address(c: VoronoiCoord) -> String {
 pub(super) const VORONOI_DRAG_INSET: f32 = 2.0;
 
 /// Apply a seed-handle drag: return a copy of `seeds` with element `idx`
-/// translated by `delta` and clamped to `bounds` (`[min_x, min_y, max_x,
-/// max_y]`) minus [`VORONOI_DRAG_INSET`]. An out-of-range `idx` returns the
+/// translated by lattice-space `delta` and clamped to `bounds` minus a safe
+/// inset (`<= VORONOI_DRAG_INSET`, capped at 25% of each axis span so small
+/// custom bounds never panic `f32::clamp`). An out-of-range `idx` returns the
 /// seeds unchanged.
-///
-/// Pure (no egui) so the clamp is unit-testable. It does NOT check seed
-/// coincidence — that's the engine's `set_voronoi_seeds` job, which rejects
-/// (snap-back) on a degenerate result. Assumes 1 lattice unit == 1 screen
-/// pixel with no zoom (the Voronoi renderer applies no scale); a future
-/// zoom feature must scale `delta` before calling this.
 pub(super) fn apply_seed_drag(
     seeds: &[[f32; 2]],
     idx: usize,
@@ -37,14 +151,34 @@ pub(super) fn apply_seed_drag(
 ) -> Vec<[f32; 2]> {
     let mut out = seeds.to_vec();
     if let Some(s) = out.get_mut(idx) {
-        let min_x = bounds[0] + VORONOI_DRAG_INSET;
-        let min_y = bounds[1] + VORONOI_DRAG_INSET;
-        let max_x = bounds[2] - VORONOI_DRAG_INSET;
-        let max_y = bounds[3] - VORONOI_DRAG_INSET;
+        let inset_x = VORONOI_DRAG_INSET.min(((bounds[2] - bounds[0]) * 0.25).max(0.0));
+        let inset_y = VORONOI_DRAG_INSET.min(((bounds[3] - bounds[1]) * 0.25).max(0.0));
+        let min_x = bounds[0] + inset_x;
+        let min_y = bounds[1] + inset_y;
+        let max_x = (bounds[2] - inset_x).max(min_x);
+        let max_y = (bounds[3] - inset_y).max(min_y);
         s[0] = (s[0] + delta[0]).clamp(min_x, max_x);
         s[1] = (s[1] + delta[1]).clamp(min_y, max_y);
     }
     out
+}
+
+/// Zoom-aware wrapper around [`apply_seed_drag`]: divides `screen_delta` by
+/// `scale` so a seed tracks the pointer identically at any zoom level.
+pub(super) fn apply_seed_drag_scaled(
+    seeds: &[[f32; 2]],
+    idx: usize,
+    screen_delta: [f32; 2],
+    bounds: [f32; 4],
+    scale: f32,
+) -> Vec<[f32; 2]> {
+    let inv = 1.0 / scale.max(1e-4);
+    apply_seed_drag(
+        seeds,
+        idx,
+        [screen_delta[0] * inv, screen_delta[1] * inv],
+        bounds,
+    )
 }
 
 /// The Voronoi render cache for `sid`, read from the engine (the single
@@ -150,6 +284,19 @@ pub(super) fn pop_out_widget_center<F: Fn(Point2) -> Option<VoronoiCoord>>(
         .unwrap_or(centroid)
 }
 
+/// Zoom-aware wrapper around [`pop_out_widget_center`]: converts a desired
+/// screen-point pop-out distance into lattice units using `1 / scale`.
+pub(super) fn pop_out_widget_center_scaled<F: Fn(Point2) -> Option<VoronoiCoord>>(
+    centroid: Point2,
+    screen_offset: f32,
+    scale: f32,
+    seed_coord: VoronoiCoord,
+    cell_at: F,
+) -> Point2 {
+    let lattice_offset = screen_offset / scale.max(1e-4);
+    pop_out_widget_center(centroid, lattice_offset, seed_coord, cell_at)
+}
+
 /// Pick the next Voronoi cell for an Enter-advance traversal (ADR-014 F3).
 /// Filters `candidates` to those that are NOT `current` (defensive — a
 /// well-formed `Lattice::neighbors` never returns self, but we exclude it
@@ -233,6 +380,57 @@ pub(super) fn cells_in_screen_rect(
             screen_rect.contains(p)
         })
         .collect()
+}
+
+/// Zoom/bounds-aware variant of [`cells_in_screen_rect`] using [`VoronoiViewport`].
+pub(super) fn cells_in_screen_rect_vp(
+    lattice: &VoronoiLattice,
+    screen_rect: egui::Rect,
+    vp: VoronoiViewport,
+) -> Vec<VoronoiCoord> {
+    if screen_rect.width() <= 0.0 || screen_rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    (0..lattice.len() as u32)
+        .map(VoronoiCoord)
+        .filter(|&coord| screen_rect.contains(vp.lattice_to_screen(lattice.centroid(coord))))
+        .collect()
+}
+
+/// Compact Voronoi UI metadata (`FormatMap`, `Widgets`, `NoteMap`) after deleting
+/// seed `removed`, dropping `VoronoiCoord(removed)` and decrementing `i > removed`.
+pub(super) fn remap_voronoi_ui_on_delete(
+    formats: &mut FormatMap<VoronoiCoord>,
+    widgets: &mut Widgets<VoronoiCoord>,
+    notes: &mut NoteMap<VoronoiCoord>,
+    removed: u32,
+) {
+    let shift = |c: VoronoiCoord| -> Option<VoronoiCoord> {
+        if c.0 == removed {
+            None
+        } else if c.0 > removed {
+            Some(VoronoiCoord(c.0 - 1))
+        } else {
+            Some(c)
+        }
+    };
+    let next_formats: Vec<(VoronoiCoord, crate::format::CellFormat)> = formats
+        .iter()
+        .filter_map(|(&k, v)| shift(k).map(|nk| (nk, v.clone())))
+        .collect();
+    formats.replace_with(next_formats);
+
+    let next_widgets: Vec<(VoronoiCoord, crate::widget::WidgetKind)> = widgets
+        .iter()
+        .filter_map(|(&k, &v)| shift(k).map(|nk| (nk, v)))
+        .collect();
+    widgets.replace_with(next_widgets);
+
+    let next_notes: Vec<(VoronoiCoord, String)> = notes
+        .iter()
+        .filter_map(|(&k, v)| shift(k).map(|nk| (nk, v.to_string())))
+        .collect();
+    notes.replace_with(next_notes);
 }
 
 /// Build the destination writes and written coordinates when pasting
@@ -344,5 +542,145 @@ mod tests {
             ]
         );
         assert_eq!(coords, vec![VoronoiCoord(6), VoronoiCoord(7)]);
+    }
+
+    #[test]
+    fn voronoi_viewport_round_trips_and_guards_zero_area() {
+        let bounds = carbide_tess::Rect {
+            min: Point2::new(-100.0, -50.0),
+            max: Point2::new(300.0, 150.0),
+        };
+        for zoom in [0.5_f32, 1.0, 2.0] {
+            let vp = VoronoiViewport::from_panel(
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)),
+                bounds,
+                zoom,
+            );
+            assert!(vp.scale.is_finite() && vp.scale > 0.0);
+            for pt in [
+                Point2::new(-100.0, -50.0),
+                Point2::new(100.0, 50.0),
+                Point2::new(250.0, -25.0),
+            ] {
+                let back = vp.screen_to_lattice(vp.lattice_to_screen(pt));
+                assert!((back.x - pt.x).abs() < 1e-3 && (back.y - pt.y).abs() < 1e-3);
+            }
+            let d = vp.screen_delta_to_lattice(egui::vec2(20.0, -10.0));
+            assert!((d[0] - 20.0 / vp.scale).abs() < 1e-4);
+            assert!((d[1] + 10.0 / vp.scale).abs() < 1e-4);
+            let rect = vp.bounds_screen_rect(bounds);
+            assert!(rect.width() > 0.0 && rect.height() > 0.0);
+        }
+        const { assert!(VORONOI_ZOOM_STEP > 1.0) };
+        // Zero-area panel yields strictly positive finite scale.
+        let zero_vp = VoronoiViewport::from_panel(egui::Rect::ZERO, bounds, 1.0);
+        assert!(zero_vp.scale.is_finite() && zero_vp.scale >= 1e-4);
+    }
+
+    #[test]
+    fn apply_seed_drag_scaled_and_narrow_bounds_clamp() {
+        let moved = apply_seed_drag_scaled(
+            &[[0.0, 0.0], [50.0, 50.0]],
+            0,
+            [20.0, -10.0],
+            [-100.0, -100.0, 100.0, 100.0],
+            2.0,
+        );
+        assert_eq!(moved[0], [10.0, -5.0]);
+
+        // Narrow bounds (< 4x4) must clamp cleanly without panicking.
+        let narrow = apply_seed_drag(&[[2.0, 2.0]], 0, [50.0, -50.0], [0.0, 0.0, 4.0, 4.0]);
+        assert!(narrow[0][0] >= 1.0 && narrow[0][0] <= 3.0);
+        assert!(narrow[0][1] >= 1.0 && narrow[0][1] <= 3.0);
+    }
+
+    #[test]
+    fn pop_out_widget_center_scaled_scales_offset_by_zoom() {
+        let p = pop_out_widget_center_scaled(
+            Point2::new(10.0, 20.0),
+            30.0,
+            2.0,
+            VoronoiCoord(0),
+            |_| Some(VoronoiCoord(0)),
+        );
+        assert!((p.x - 25.0).abs() < 1e-4);
+        assert!((p.y - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cells_in_screen_rect_vp_selects_under_asymmetric_bounds_and_zoom() {
+        let bounds = carbide_tess::Rect {
+            min: Point2::new(0.0, 0.0),
+            max: Point2::new(200.0, 200.0),
+        };
+        let lat = VoronoiLattice::new(
+            vec![
+                Point2::new(20.0, 20.0),
+                Point2::new(100.0, 100.0),
+                Point2::new(180.0, 180.0),
+            ],
+            bounds,
+        )
+        .unwrap();
+        let vp = VoronoiViewport::from_panel(
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 500.0)),
+            bounds,
+            1.5,
+        );
+        let p0 = vp.lattice_to_screen(lat.centroid(VoronoiCoord(0)));
+        let p1 = vp.lattice_to_screen(lat.centroid(VoronoiCoord(1)));
+        let rect = egui::Rect::from_min_max(p0 - egui::vec2(5.0, 5.0), p1 + egui::vec2(5.0, 5.0));
+        assert_eq!(
+            cells_in_screen_rect_vp(&lat, rect, vp),
+            vec![VoronoiCoord(0), VoronoiCoord(1)]
+        );
+    }
+
+    #[test]
+    fn remap_voronoi_ui_on_delete_compacts_formats_widgets_and_notes() {
+        use crate::widget::WidgetKind;
+
+        let mut formats: FormatMap<VoronoiCoord> = FormatMap::new();
+        formats.update(VoronoiCoord(0), |f| f.bold = true);
+        formats.update(VoronoiCoord(1), |f| f.italic = true);
+        formats.update(VoronoiCoord(3), |f| f.underline = true);
+
+        let mut widgets: Widgets<VoronoiCoord> = Widgets::default();
+        widgets.set_toggle(VoronoiCoord(1), true);
+        widgets.set_button(VoronoiCoord(2), true);
+
+        let mut notes: NoteMap<VoronoiCoord> = NoteMap::new();
+        notes.set(VoronoiCoord(0), "keep");
+        notes.set(VoronoiCoord(1), "drop");
+        notes.set(VoronoiCoord(2), "shift");
+
+        remap_voronoi_ui_on_delete(&mut formats, &mut widgets, &mut notes, 1);
+
+        assert!(formats.get(VoronoiCoord(0)).bold);
+        assert!(!formats.get(VoronoiCoord(1)).italic);
+        assert!(formats.get(VoronoiCoord(2)).underline);
+        assert!(widgets.kind(VoronoiCoord(0)).is_none());
+        assert_eq!(widgets.kind(VoronoiCoord(1)), Some(WidgetKind::Button));
+        assert_eq!(notes.get(VoronoiCoord(0)), "keep");
+        assert_eq!(notes.get(VoronoiCoord(1)), "shift");
+        assert_eq!(notes.count(), 2);
+    }
+
+    #[test]
+    fn voronoi_bounds_draft_parses_and_rejects_invalid() {
+        let ok = VoronoiBoundsDraft::from_bounds([-100.0, -50.0, 100.0, 50.0]);
+        assert_eq!(ok.parse().unwrap(), [-100.0, -50.0, 100.0, 50.0]);
+
+        let mut inverted = ok.clone();
+        inverted.min_x = "120".into();
+        assert!(inverted.parse().is_err());
+
+        let mut nan = ok.clone();
+        nan.max_y = "NaN".into();
+        assert!(nan.parse().is_err());
+
+        let mut text = ok;
+        text.min_y = "abc".into();
+        assert!(text.parse().is_err());
     }
 }

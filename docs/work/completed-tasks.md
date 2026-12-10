@@ -370,3 +370,11 @@
 - **Completed:** 2026-12-10T16:33:00Z
 - **Files modified:** crates/carbide-formula/src/engine.rs, crates/carbide-formula/tests/persistence.rs
 - **Commit:** `767baec4e5c8010b1591c7935b6201881c71f13e`
+
+
+## T-002 (sprint 17)
+- **Description:** Add `VoronoiViewport`, `VORONOI_ZOOM_{MIN,MAX,STEP}`, panic-free narrow-bounds clamping in `apply_seed_drag`, `apply_seed_drag_scaled`, `pop_out_widget_center_scaled`, `cells_in_screen_rect_vp`, `remap_voronoi_ui_on_delete`, and `VoronoiBoundsDraft` with 6 headless unit tests in `apps/carbide-ui/src/app/voronoi_helpers.rs` (324/324 UI tests passing, 686 lines).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:36:10Z
+- **Files modified:** apps/carbide-ui/src/app/voronoi_helpers.rs
+- **Commit:** PENDING

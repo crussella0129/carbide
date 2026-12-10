@@ -1,11 +1,5 @@
 # Agent Tasks (Persistent Backlog)
 
-### T-002 (sprint 17): Add zoom-aware `VoronoiViewport`, safe drag clamping, scaled pop-out, bounds draft, and UI remap helpers
-- **Status:** pending
-- **Sprint:** 17
-- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
-- **Build plan:** [s17 build-plan.md](../sprints/s17/sprint-plans/build-plan.md#t-002-add-zoom-aware-voronoiviewport-safe-drag-clamping-scaled-pop-out-bounds-draft-and-ui-remap-helpers)
-
 ### T-003 (sprint 17): Wire Voronoi ribbon controls, bounds dialog, and `CarbideApp` seed/bounds/zoom commands
 - **Status:** pending
 - **Sprint:** 17
