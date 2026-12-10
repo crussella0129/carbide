@@ -13,40 +13,81 @@ use crate::widget;
 use super::helpers::{draw_text_decorations, error_detail};
 use super::types::{CellId, EditState};
 use super::voronoi_helpers::{
-    apply_seed_drag, cells_in_screen_rect, fade_alpha, pop_out_widget_center, seed_handle_alphas,
-    synced_voronoi_lattice, voronoi_address, WIDGET_POP_OUT_OFFSET,
+    apply_seed_drag_scaled, cells_in_screen_rect_vp, fade_alpha, pop_out_widget_center_scaled,
+    seed_handle_alphas, synced_voronoi_lattice, voronoi_address, VoronoiViewport, VORONOI_ZOOM_MAX,
+    VORONOI_ZOOM_MIN, VORONOI_ZOOM_STEP, WIDGET_POP_OUT_OFFSET,
 };
 use super::CarbideApp;
 
 impl CarbideApp {
-    /// Render the Voronoi sheet — Demo C from the launch brief. Eight
-    /// (or however many seeds the lattice carries) cell polygons fill
-    /// the central panel; each cell displays its evaluated value with
-    /// full cell formatting, note markers/tooltips, right-click context
-    /// menu, marquee multi-cell selection (`Selection.extra`), Toggle/
-    /// Button widgets, seed-handle dragging, and copy/cut/paste parity.
+    /// Render the Voronoi sheet — Demo C from the launch brief. Every cell
+    /// polygon, label, note dot, selection/cut marquee, Toggle/Button widget,
+    /// seed handle, add-seed placement, and in-cell edit overlay projects through
+    /// [`VoronoiViewport`] so custom bounds and zoom stay consistent.
     pub(super) fn draw_voronoi_grid(&mut self, ui: &mut egui::Ui) {
         let size = ui.available_size();
         let (response, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
-        let origin = response.rect.center();
+        let frozen = self.engine.voronoi_frozen(self.voronoi.sheet_id);
+        if frozen {
+            self.voronoi_add_seed_mode = false;
+        }
+        let add_seed_active = self.voronoi_add_seed_mode && !frozen;
+        if add_seed_active && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+
+        // Ctrl + mouse wheel adjusts Voronoi canvas zoom cleanly.
+        if response.hovered() {
+            let scroll_y = ui.input(|i| {
+                if i.modifiers.ctrl {
+                    i.smooth_scroll_delta.y
+                } else {
+                    0.0
+                }
+            });
+            if scroll_y.abs() > 0.5 {
+                let factor = if scroll_y > 0.0 {
+                    VORONOI_ZOOM_STEP
+                } else {
+                    1.0 / VORONOI_ZOOM_STEP
+                };
+                self.voronoi_zoom =
+                    (self.voronoi_zoom * factor).clamp(VORONOI_ZOOM_MIN, VORONOI_ZOOM_MAX);
+            }
+        }
+
+        let vp = VoronoiViewport::from_panel(
+            response.rect,
+            self.voronoi_lattice.bounds,
+            self.voronoi_zoom,
+        );
 
         // Resolve the cell under the pointer up front so the handler bodies
         // can call `&mut self` methods without aliasing.
-        let cell_under = response.interact_pointer_pos().and_then(|p| {
-            let local = Point2::new(p.x - origin.x, p.y - origin.y);
-            self.voronoi_lattice.cell_at(local)
-        });
+        let cell_under = response
+            .interact_pointer_pos()
+            .and_then(|p| self.voronoi_lattice.cell_at(vp.screen_to_lattice(p)));
         let clicked_coord = response.clicked().then_some(cell_under).flatten();
         let doubled = response.double_clicked();
 
-        // Formula-mode dispatch — when the edit buffer starts with `=`, route
-        // click/drag through `formula_mode::dispatch` so a click inserts the
-        // cell's `V(n)` address and a drag extends a `V(a):V(b)` range, just
-        // like square/hex/triangle (ADR-013).
-        let in_formula = self
-            .edit
-            .as_ref()
-            .is_some_and(|e| formula_mode::is_formula_buffer(&e.buffer));
+        // Add-seed click capture runs before formula-mode, marquee, and
+        // selection so clicking anywhere inside the Voronoi bounds places a
+        // seed cleanly without widget/handle interference (Plan Critic C-003).
+        if add_seed_active && response.clicked() {
+            if let Some(p) = response.interact_pointer_pos() {
+                let local = vp.screen_to_lattice(p);
+                self.add_voronoi_seed_at([local.x, local.y]);
+            }
+        }
+
+        // Formula-mode dispatch — when not in add-seed mode and editing `=...`,
+        // route click/drag through `formula_mode::dispatch` so click inserts
+        // `V(n)` and drag extends `V(a):V(b)`.
+        let in_formula = !add_seed_active
+            && self
+                .edit
+                .as_ref()
+                .is_some_and(|e| formula_mode::is_formula_buffer(&e.buffer));
         let formula_event = if in_formula {
             formula_mode::event_from_response(
                 response.clicked(),
@@ -81,20 +122,14 @@ impl CarbideApp {
             }
         }
 
-        // Marquee drag (T-006A/B) — when NOT in formula mode, a main-response
-        // drag selects every cell whose centroid falls inside the screen
-        // rect from press to current pointer (ADR-013 centroid-in-rect rule).
-        // **Seed-handle precedence (T-006B):** a press within `SEED_HANDLE_RADIUS`
-        // of any seed centroid is treated as a seed-handle drag (handled later
-        // in the seed-handle pass) and skips the marquee.
+        // Marquee drag (T-006A/B) — suppressed in formula mode and add-seed mode.
         const SEED_HANDLE_RADIUS: f32 = 5.0;
-        if !in_formula {
+        if !in_formula && !add_seed_active {
             if response.drag_started() {
                 if let Some(p) = response.interact_pointer_pos() {
                     let on_handle = (0..self.voronoi_lattice.len() as u32).any(|i| {
                         let c = self.voronoi_lattice.centroid(VoronoiCoord(i));
-                        let center = egui::pos2(origin.x + c.x, origin.y + c.y);
-                        center.distance(p) <= SEED_HANDLE_RADIUS
+                        vp.lattice_to_screen(c).distance(p) <= SEED_HANDLE_RADIUS
                     });
                     if !on_handle {
                         self.voronoi_marquee_start = Some(p);
@@ -106,44 +141,42 @@ impl CarbideApp {
                     (self.voronoi_marquee_start, response.interact_pointer_pos())
                 {
                     let rect = egui::Rect::from_two_pos(start, current);
-                    let hits = cells_in_screen_rect(&self.voronoi_lattice, rect, origin);
+                    let hits = cells_in_screen_rect_vp(&self.voronoi_lattice, rect, vp);
                     self.voronoi.selection.extra.clear();
                     self.voronoi.selection.extra.extend(hits);
                 }
             }
             if response.drag_stopped() {
-                // Marquee rect disappears; `selection.extra` persists until
-                // the next `collapse_to` (subsequent single click / arrow).
                 self.voronoi_marquee_start = None;
             }
         }
 
-        // A click that lands on a widget cell is handled by the widget
-        // pass (it owns the checkbox / button hit area), so suppress the
-        // select-or-edit behaviour there. A formula-mode click is consumed
-        // above and must NOT also collapse the selection.
         let clicked_is_widget = clicked_coord.is_some_and(|c| self.voronoi_widgets.is_widget(c));
-        if let Some(coord) = clicked_coord {
-            if !clicked_is_widget && !formula_consumed_click {
-                self.commit_edit();
-                self.voronoi.selection.collapse_to(coord);
-                // T-010 (C-009): a primary cell-select click restarts the
-                // Enter-advance traversal — clear the visit history so a
-                // fresh Enter sequence can visit cells from here.
-                self.voronoi_visit_history.clear();
-                if doubled {
-                    let buffer = self.voronoi_cell_source(coord);
-                    self.edit = Some(EditState {
-                        buffer,
-                        fresh: true,
-                    });
+        if !add_seed_active {
+            if let Some(coord) = clicked_coord {
+                if !clicked_is_widget && !formula_consumed_click {
+                    self.commit_edit();
+                    self.voronoi.selection.collapse_to(coord);
+                    self.voronoi_visit_history.clear();
+                    if doubled {
+                        let buffer = self.voronoi_cell_source(coord);
+                        self.edit = Some(EditState {
+                            buffer,
+                            fresh: true,
+                        });
+                    }
                 }
             }
         }
 
-        // Right-click selects the Voronoi cell under the pointer (unless it
-        // is already part of the selection), then opens the cell-actions menu.
+        // Right-click captures the exact canvas lattice point and hit cell
+        // for context-menu seed actions (Plan Critic C-003).
         if response.secondary_clicked() {
+            self.voronoi_context_cell = cell_under;
+            self.voronoi_context_pos = response.interact_pointer_pos().map(|p| {
+                let local = vp.screen_to_lattice(p);
+                [local.x, local.y]
+            });
             if let Some(coord) = cell_under {
                 if !self.voronoi.selection.contains(coord) {
                     self.commit_edit();
@@ -178,11 +211,46 @@ impl CarbideApp {
                 self.open_note(CellId::Voronoi(self.voronoi.selection.cursor));
                 ui.close();
             }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    !frozen && self.voronoi_context_pos.is_some(),
+                    egui::Button::new("Add seed here"),
+                )
+                .clicked()
+            {
+                if let Some(pos) = self.voronoi_context_pos {
+                    self.add_voronoi_seed_at(pos);
+                }
+                ui.close();
+            }
+            let del_label = match self.voronoi_context_cell {
+                Some(c) => format!("Delete seed {}", voronoi_address(c)),
+                None => "Delete seed".to_string(),
+            };
+            let can_del =
+                !frozen && self.voronoi_context_cell.is_some() && self.voronoi_lattice.len() > 1;
+            if ui
+                .add_enabled(can_del, egui::Button::new(del_label))
+                .clicked()
+            {
+                if let Some(c) = self.voronoi_context_cell {
+                    self.delete_voronoi_seed(c.0);
+                }
+                ui.close();
+            }
+            if ui
+                .add_enabled(!frozen, egui::Button::new("Edit bounds…"))
+                .clicked()
+            {
+                self.open_voronoi_bounds_dialog();
+                ui.close();
+            }
         });
 
-        // A hovered Voronoi cell shows its error detail, or failing that its note.
+        // Hover tooltips for errors / notes.
         if let Some(p) = response.hover_pos() {
-            let local = Point2::new(p.x - origin.x, p.y - origin.y);
+            let local = vp.screen_to_lattice(p);
             if let Some(coord) = self.voronoi_lattice.cell_at(local) {
                 if let CellValue::Error(e) = self.voronoi_cell_value(coord) {
                     let detail = error_detail(&e);
@@ -210,7 +278,7 @@ impl CarbideApp {
             }
         }
 
-        // First pass — fill + outline every Voronoi cell.
+        // First pass — fill + outline every Voronoi cell and draw bounding box.
         let stroke =
             egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
         let palette: [egui::Color32; 8] = [
@@ -229,28 +297,27 @@ impl CarbideApp {
             if verts.is_empty() {
                 continue;
             }
-            let pts: Vec<egui::Pos2> = verts
-                .iter()
-                .map(|v| egui::pos2(origin.x + v.x, origin.y + v.y))
-                .collect();
+            let pts: Vec<egui::Pos2> = verts.iter().map(|&v| vp.lattice_to_screen(v)).collect();
             let fmt = self.voronoi_effective_format(coord);
             let fill = fmt.fill.unwrap_or(palette[(i as usize) % palette.len()]);
             painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
         }
+        painter.rect_stroke(
+            vp.bounds_screen_rect(self.voronoi_lattice.bounds),
+            0.0,
+            egui::Stroke::new(1.5_f32, ui.visuals().widgets.inactive.bg_stroke.color),
+            egui::StrokeKind::Outside,
+        );
 
-        // Second pass — cell value text at each centroid, formatted with
-        // LayoutJob so italics, faux-bold, font size, colour, negative-red,
-        // and underline/strikethrough all render faithfully. Widget cells
-        // are skipped: the Button/Toggle paints over the centroid, and
-        // showing the value behind it bleeds the source through.
+        // Second pass — formatted value text at each cell centroid.
         let fg = ui.visuals().text_color();
         for i in 0..self.voronoi_lattice.len() as u32 {
             let coord = VoronoiCoord(i);
-            if self.voronoi_widgets.is_widget(coord) {
+            if !add_seed_active && self.voronoi_widgets.is_widget(coord) {
                 continue;
             }
             let centroid = self.voronoi_lattice.centroid(coord);
-            let pos = egui::pos2(origin.x + centroid.x, origin.y + centroid.y);
+            let pos = vp.lattice_to_screen(centroid);
             let text = self.voronoi_cell_text(coord);
             if text.is_empty() {
                 continue;
@@ -289,38 +356,31 @@ impl CarbideApp {
             );
         }
 
-        // Note marker dots — drawn outside the widget/empty-text early-continue
-        // guards so empty or widget cells with notes still display their marker.
+        // Note marker dots.
         for i in 0..self.voronoi_lattice.len() as u32 {
             let coord = VoronoiCoord(i);
             if self.voronoi_notes.has(coord) {
                 let centroid = self.voronoi_lattice.centroid(coord);
-                let dot = egui::pos2(origin.x + centroid.x, origin.y + centroid.y - 16.0);
+                let dot = vp.lattice_to_screen(centroid) + egui::vec2(0.0, -16.0);
                 painter.circle_filled(dot, 3.0, egui::Color32::from_rgb(220, 90, 70));
             }
         }
 
-        // Third pass — selection stroke around every selected cell. Uses
-        // `selection.cells()` which returns the anchor + `extra`, so
-        // marquee-selected cells get outlined too (ADR-013).
+        // Third pass — selection strokes.
         let sel_stroke = egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(70, 120, 220));
         for coord in self.voronoi.selection.cells() {
             let verts = self.voronoi_lattice.vertices(coord);
             if verts.is_empty() {
                 continue;
             }
-            let mut pts: Vec<egui::Pos2> = verts
-                .iter()
-                .map(|v| egui::pos2(origin.x + v.x, origin.y + v.y))
-                .collect();
+            let mut pts: Vec<egui::Pos2> = verts.iter().map(|&v| vp.lattice_to_screen(v)).collect();
             if let Some(&first) = pts.first() {
                 pts.push(first);
             }
             painter.add(egui::Shape::line(pts, sel_stroke));
         }
 
-        // Cut marquee — dashed outline around every Voronoi cell armed for
-        // clearing on the next paste (cleared on paste or Escape).
+        // Cut marquee — dashed outline.
         if let Some(cut_cells) = self.clipboard.cut_voronoi_cells() {
             let dash = egui::Stroke::new(1.5_f32, sel_stroke.color);
             for &coord in cut_cells {
@@ -328,10 +388,8 @@ impl CarbideApp {
                 if verts.is_empty() {
                     continue;
                 }
-                let mut loop_pts: Vec<egui::Pos2> = verts
-                    .iter()
-                    .map(|v| egui::pos2(origin.x + v.x, origin.y + v.y))
-                    .collect();
+                let mut loop_pts: Vec<egui::Pos2> =
+                    verts.iter().map(|&v| vp.lattice_to_screen(v)).collect();
                 if let Some(&first) = loop_pts.first() {
                     loop_pts.push(first);
                 }
@@ -339,8 +397,7 @@ impl CarbideApp {
             }
         }
 
-        // Translucent marquee rect (T-006B) — visible while a marquee drag is
-        // in progress; disappears on release (selection.extra persists).
+        // Translucent marquee rect while dragging.
         if let (Some(start), Some(current)) =
             (self.voronoi_marquee_start, response.interact_pointer_pos())
         {
@@ -360,12 +417,8 @@ impl CarbideApp {
             }
         }
 
-        // Widget pass — Button + Toggle inscribed at each widget cell's
-        // centroid. Slider/ProgressBar fall through to text (ADR-006).
-        // **T-004 (ADR-014):** when the seed handle is visible at this seed
-        // (cursor near), the widget pops out to a side so the click area
-        // isn't occluded by the handle.
-        if !self.voronoi_widgets.is_empty() {
+        // Widget pass — suppressed while add-seed mode is armed so widgets don't steal clicks.
+        if !self.voronoi_widgets.is_empty() && !add_seed_active {
             let editing_coord = self.edit.as_ref().map(|_| self.voronoi.selection.cursor);
             let widget_cursor = response.hover_pos();
             let mut vor_edits: Vec<(VoronoiCoord, Option<String>)> = Vec::new();
@@ -379,24 +432,24 @@ impl CarbideApp {
                     continue;
                 }
                 let centroid = self.voronoi_lattice.centroid(coord);
-                // Decide pop-out: handle is "visible" when cursor proximity
-                // produces a non-zero fade alpha at this seed AND the sheet
-                // isn't frozen (T-008: frozen → no handles → no pop-out).
-                let centroid_screen = egui::pos2(origin.x + centroid.x, origin.y + centroid.y);
-                let frozen = self.engine.voronoi_frozen(self.voronoi.sheet_id);
+                let centroid_screen = vp.lattice_to_screen(centroid);
                 let handle_visible = !frozen
                     && match widget_cursor {
                         Some(c) => fade_alpha((centroid_screen - c).length()) > 0,
                         None => false,
                     };
                 let lattice_center = if handle_visible {
-                    pop_out_widget_center(centroid, WIDGET_POP_OUT_OFFSET, coord, |p| {
-                        self.voronoi_lattice.cell_at(p)
-                    })
+                    pop_out_widget_center_scaled(
+                        centroid,
+                        WIDGET_POP_OUT_OFFSET,
+                        vp.scale,
+                        coord,
+                        |p| self.voronoi_lattice.cell_at(p),
+                    )
                 } else {
                     centroid
                 };
-                let center = egui::pos2(origin.x + lattice_center.x, origin.y + lattice_center.y);
+                let center = vp.lattice_to_screen(lattice_center);
                 let rect = egui::Rect::from_center_size(center, egui::vec2(120.0, 24.0));
                 let addr = voronoi_address(coord);
                 match kind {
@@ -436,17 +489,8 @@ impl CarbideApp {
             }
         }
 
-        // Seed-handle pass — a draggable dot at each Voronoi seed. Dragging a
-        // handle moves that seed; the engine rebuilds the lattice + recomputes
-        // dependents (ADR-012), then we resync the render cache. A move that
-        // would make two seeds coincident is rejected by the engine, so the
-        // handle snaps back (cache left unchanged). The handles draw last so
-        // they sit on top of the cell fills and selection stroke.
-        // **T-008 (ADR-014):** skipped entirely when the sheet is frozen —
-        // no handles drawn, no `ui.interact` (so no drag possible). The
-        // widget pass also treats `handle_visible = false` while frozen.
-        let frozen = self.engine.voronoi_frozen(self.voronoi.sheet_id);
-        if !frozen {
+        // Seed-handle pass — hidden/disabled when frozen or add-seed mode is armed.
+        if !frozen && !add_seed_active {
             let seeds: Vec<[f32; 2]> = self
                 .voronoi_lattice
                 .seeds
@@ -460,12 +504,9 @@ impl CarbideApp {
                 self.voronoi_lattice.bounds.max.y,
             ];
             let radius = 5.0;
-            // First pass: interact to learn which handle (if any) is being
-            // dragged this frame. We need this BEFORE drawing so the
-            // dragged>fade>no-hover priority can be computed (ADR-014).
             let seeds_screen: Vec<egui::Pos2> = seeds
                 .iter()
-                .map(|s| egui::pos2(origin.x + s[0], origin.y + s[1]))
+                .map(|s| vp.lattice_to_screen(Point2::new(s[0], s[1])))
                 .collect();
             let handle_responses: Vec<egui::Response> = seeds_screen
                 .iter()
@@ -489,11 +530,7 @@ impl CarbideApp {
             let mut pending_drag: Option<(usize, [f32; 2])> = None;
             for (i, center) in seeds_screen.iter().copied().enumerate() {
                 let alpha = alphas[i];
-                if alpha == 0 {
-                    // Skip rendering entirely when invisible — keeps the
-                    // hit area alive (the ui.interact above already ran)
-                    // but no drawing cost.
-                } else {
+                if alpha > 0 {
                     let fill = if Some(i) == dragging_index {
                         egui::Color32::from_rgba_premultiplied(70, 120, 220, alpha)
                     } else {
@@ -518,7 +555,7 @@ impl CarbideApp {
                 }
             }
             if let Some((i, delta)) = pending_drag {
-                let moved = apply_seed_drag(&seeds, i, delta, bounds);
+                let moved = apply_seed_drag_scaled(&seeds, i, delta, bounds, vp.scale);
                 if self
                     .engine
                     .set_voronoi_seeds(self.voronoi.sheet_id, moved)
@@ -531,11 +568,10 @@ impl CarbideApp {
             }
         }
 
-        // In-cell edit overlay — a small text field centred on the
-        // selected cell's centroid.
+        // In-cell edit overlay — centred on the selected cell's projected centroid.
         if let Some(edit) = &mut self.edit {
             let centroid = self.voronoi_lattice.centroid(self.voronoi.selection.cursor);
-            let center = egui::pos2(origin.x + centroid.x, origin.y + centroid.y);
+            let center = vp.lattice_to_screen(centroid);
             let rect = egui::Rect::from_center_size(center, egui::vec2(160.0, 24.0));
             let response = ui.put(
                 rect,

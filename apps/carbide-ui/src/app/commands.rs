@@ -3,6 +3,7 @@
 use carbide_core::CellValue;
 use carbide_tess::hex::HexCoord;
 use carbide_tess::triangle::TriCoord;
+use carbide_tess::voronoi::VoronoiCoord;
 use eframe::egui;
 
 use crate::clipboard::PasteMode;
@@ -19,6 +20,10 @@ use super::helpers::{
     triangle_address, triangle_autosum,
 };
 use super::types::{Action, ActiveSheet, CellId, FormatEdit};
+use super::voronoi_helpers::{
+    remap_voronoi_ui_on_delete, synced_voronoi_lattice, VoronoiBoundsDraft, VORONOI_ZOOM_MAX,
+    VORONOI_ZOOM_MIN, VORONOI_ZOOM_STEP,
+};
 use super::{CarbideApp, COLS, EDIT_KEYS, HEX_VIEW_RADIUS, NAV_KEYS, ROWS, TRIANGLE_RADIUS};
 
 impl CarbideApp {
@@ -134,6 +139,10 @@ impl CarbideApp {
                 // chrome is hidden.
                 if self.stage_mode {
                     self.stage_mode = false;
+                    return;
+                }
+                if self.voronoi_add_seed_mode {
+                    self.voronoi_add_seed_mode = false;
                     return;
                 }
                 if self.clipboard.has_cut() {
@@ -322,8 +331,156 @@ impl CarbideApp {
             RibbonAction::ToggleVoronoiFreeze => {
                 let sid = self.voronoi.sheet_id;
                 let now = self.engine.voronoi_frozen(sid);
-                let _ = self.engine.set_voronoi_frozen(sid, !now);
+                let next = !now;
+                if self.engine.set_voronoi_frozen(sid, next).is_ok() {
+                    if next {
+                        self.voronoi_add_seed_mode = false;
+                        self.voronoi_bounds_open = false;
+                    }
+                    self.mark_dirty();
+                }
+            }
+            RibbonAction::VoronoiAddSeed => {
+                if !self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+                    self.voronoi_add_seed_mode = !self.voronoi_add_seed_mode;
+                }
+            }
+            RibbonAction::VoronoiDeleteSeed => {
+                let target = self.voronoi.selection.cursor.0;
+                self.delete_voronoi_seed(target);
+            }
+            RibbonAction::VoronoiEditBounds => {
+                self.open_voronoi_bounds_dialog();
+            }
+            RibbonAction::VoronoiZoomIn => {
+                self.voronoi_zoom = (self.voronoi_zoom * VORONOI_ZOOM_STEP)
+                    .clamp(VORONOI_ZOOM_MIN, VORONOI_ZOOM_MAX);
+            }
+            RibbonAction::VoronoiZoomOut => {
+                self.voronoi_zoom = (self.voronoi_zoom / VORONOI_ZOOM_STEP)
+                    .clamp(VORONOI_ZOOM_MIN, VORONOI_ZOOM_MAX);
+            }
+            RibbonAction::VoronoiZoomReset => {
+                self.voronoi_zoom = 1.0;
+            }
+        }
+    }
+
+    /// Open the floating Voronoi bounds editor pre-populated with current
+    /// sheet bounds (ignored when the Voronoi sheet is frozen).
+    pub(super) fn open_voronoi_bounds_dialog(&mut self) {
+        if self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+            return;
+        }
+        let b = self.voronoi_lattice.bounds;
+        self.voronoi_bounds_draft =
+            VoronoiBoundsDraft::from_bounds([b.min.x, b.min.y, b.max.x, b.max.y]);
+        self.voronoi_bounds_error = None;
+        self.voronoi_bounds_open = true;
+    }
+
+    /// Place a new Voronoi seed at lattice coordinates `pos`, disarming
+    /// add-seed mode and selecting the new cell on success.
+    pub(super) fn add_voronoi_seed_at(&mut self, pos: [f32; 2]) {
+        if self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+            self.voronoi_add_seed_mode = false;
+            return;
+        }
+        match self.engine.add_voronoi_seed(self.voronoi.sheet_id, pos) {
+            Ok(coord) => {
+                self.voronoi_lattice = synced_voronoi_lattice(&self.engine, self.voronoi.sheet_id);
+                self.voronoi.selection.collapse_to(coord);
+                self.voronoi_marquee_start = None;
+                self.voronoi_visit_history.clear();
+                self.edit = None;
+                self.history.clear();
+                self.voronoi.formula_drag = None;
+                self.voronoi.formula_highlight = None;
+                self.voronoi_add_seed_mode = false;
+                self.import_error = None;
+                if self.find_open {
+                    self.refresh_find();
+                }
                 self.mark_dirty();
+            }
+            Err(e) => {
+                self.import_notice = None;
+                self.import_error = Some(format!("Cannot add Voronoi seed: {e}"));
+            }
+        }
+    }
+
+    /// Delete Voronoi seed `index`, compacting UI metadata and formulas,
+    /// resetting stale selection/marquee/visit-history/undo state cleanly.
+    pub(super) fn delete_voronoi_seed(&mut self, index: u32) {
+        if self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+            return;
+        }
+        match self
+            .engine
+            .remove_voronoi_seed(self.voronoi.sheet_id, index)
+        {
+            Ok(_) => {
+                self.voronoi_lattice = synced_voronoi_lattice(&self.engine, self.voronoi.sheet_id);
+                remap_voronoi_ui_on_delete(
+                    &mut self.voronoi.formats,
+                    &mut self.voronoi_widgets,
+                    &mut self.voronoi_notes,
+                    index,
+                );
+                let new_len = self.voronoi_lattice.len() as u32;
+                let clamped = index.min(new_len.saturating_sub(1));
+                self.voronoi.selection.collapse_to(VoronoiCoord(clamped));
+                self.voronoi_visit_history.clear();
+                self.voronoi_marquee_start = None;
+                self.edit = None;
+                self.history.clear();
+                self.voronoi.formula_drag = None;
+                self.voronoi.formula_highlight = None;
+                if matches!(self.note_cell, CellId::Voronoi(_)) {
+                    self.note_open = false;
+                }
+                if self.clipboard.cut_voronoi_cells().is_some() {
+                    self.clipboard.consume_cut();
+                }
+                if self.find_open {
+                    self.refresh_find();
+                }
+                self.voronoi_add_seed_mode = false;
+                self.import_error = None;
+                self.mark_dirty();
+            }
+            Err(e) => {
+                self.import_notice = None;
+                self.import_error = Some(format!("Cannot delete Voronoi seed: {e}"));
+            }
+        }
+    }
+
+    /// Validate and apply new `[min_x, min_y, max_x, max_y]` bounds to the
+    /// Voronoi sheet, returning `true` when accepted.
+    pub(super) fn apply_voronoi_bounds(&mut self, bounds: [f32; 4]) -> bool {
+        if self.engine.voronoi_frozen(self.voronoi.sheet_id) {
+            self.voronoi_bounds_error = Some("Voronoi sheet is frozen".into());
+            return false;
+        }
+        match self
+            .engine
+            .set_voronoi_bounds(self.voronoi.sheet_id, bounds)
+        {
+            Ok(_) => {
+                self.voronoi_lattice = synced_voronoi_lattice(&self.engine, self.voronoi.sheet_id);
+                self.voronoi_bounds_draft = VoronoiBoundsDraft::from_bounds(bounds);
+                self.voronoi_bounds_error = None;
+                self.edit = None;
+                self.history.clear();
+                self.voronoi_marquee_start = None;
+                self.mark_dirty();
+                true
+            }
+            Err(e) => {
+                self.voronoi_bounds_error = Some(format!("{e}"));
+                false
             }
         }
     }

@@ -169,6 +169,20 @@ pub struct CarbideApp {
     /// cell-select click (T-010 C-009) and on workbook reload / seed-count
     /// change (T-010 C-005 — see `rebind_sheet_ids`).
     voronoi_visit_history: std::collections::VecDeque<VoronoiCoord>,
+    /// User zoom multiplier for the Voronoi canvas (`0.25..=4.0`).
+    voronoi_zoom: f32,
+    /// When `true`, clicking inside the Voronoi bounds places a new seed.
+    voronoi_add_seed_mode: bool,
+    /// Whether the floating `Voronoi bounds` editor window is open.
+    voronoi_bounds_open: bool,
+    /// Editable bounds draft for the `Voronoi bounds` window.
+    voronoi_bounds_draft: voronoi_helpers::VoronoiBoundsDraft,
+    /// Inline validation/engine error shown in the `Voronoi bounds` window.
+    voronoi_bounds_error: Option<String>,
+    /// Lattice coordinates captured on the most recent Voronoi secondary click.
+    voronoi_context_pos: Option<[f32; 2]>,
+    /// Voronoi cell under the pointer on the most recent secondary click.
+    voronoi_context_cell: Option<VoronoiCoord>,
     /// Which sheet is on screen.
     active: ActiveSheet,
     /// The square cursor as of the last frame — drives scroll-to-cursor.
@@ -349,8 +363,7 @@ impl eframe::App for CarbideApp {
                         can_undo,
                         can_redo,
                         self.format_painter.is_some(),
-                        false, // voronoi_active
-                        false, // voronoi_frozen
+                        ribbon::VoronoiRibbonState::default(),
                     ) {
                         self.apply_ribbon(action, &ctx);
                     }
@@ -379,8 +392,7 @@ impl eframe::App for CarbideApp {
                         can_undo,
                         can_redo,
                         self.format_painter.is_some(),
-                        false, // voronoi_active
-                        false, // voronoi_frozen
+                        ribbon::VoronoiRibbonState::default(),
                     ) {
                         self.apply_ribbon(action, &ctx);
                     }
@@ -395,8 +407,7 @@ impl eframe::App for CarbideApp {
                         can_undo,
                         can_redo,
                         self.format_painter.is_some(),
-                        false, // voronoi_active
-                        false, // voronoi_frozen
+                        ribbon::VoronoiRibbonState::default(),
                     ) {
                         self.apply_ribbon(action, &ctx);
                     }
@@ -407,14 +418,20 @@ impl eframe::App for CarbideApp {
                     let can_undo = self.history.can_undo();
                     let can_redo = self.history.can_redo();
                     let frozen = self.engine.voronoi_frozen(self.voronoi.sheet_id);
+                    let vor_state = ribbon::VoronoiRibbonState {
+                        active: true,
+                        frozen,
+                        add_seed_armed: self.voronoi_add_seed_mode,
+                        can_delete: self.voronoi_lattice.len() > 1,
+                        zoom: self.voronoi_zoom,
+                    };
                     if let Some(action) = ribbon::ribbon(
                         ui,
                         &current,
                         can_undo,
                         can_redo,
                         self.format_painter.is_some(),
-                        true,
-                        frozen,
+                        vor_state,
                     ) {
                         self.apply_ribbon(action, &ctx);
                     }
@@ -565,7 +582,11 @@ impl eframe::App for CarbideApp {
                 });
         }
 
-        if !self.stage_mode && (self.import_error.is_some() || self.import_notice.is_some()) {
+        if !self.stage_mode
+            && (self.import_error.is_some()
+                || self.import_notice.is_some()
+                || (self.active == ActiveSheet::Voronoi && self.voronoi_add_seed_mode))
+        {
             egui::Panel::top("carbide_import_banner").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(err) = self.import_error.clone() {
@@ -577,6 +598,16 @@ impl eframe::App for CarbideApp {
                         ui.label(egui::RichText::new(notice).weak());
                         if ui.small_button("×").on_hover_text("Dismiss").clicked() {
                             self.import_notice = None;
+                        }
+                    } else if self.active == ActiveSheet::Voronoi && self.voronoi_add_seed_mode {
+                        ui.label(
+                            egui::RichText::new(
+                                "Add seed mode: click inside the Voronoi bounds to place a new seed (Esc to cancel)",
+                            )
+                            .weak(),
+                        );
+                        if ui.small_button("Cancel").clicked() {
+                            self.voronoi_add_seed_mode = false;
                         }
                     }
                 });
@@ -692,6 +723,7 @@ impl eframe::App for CarbideApp {
         self.help_window(&ctx);
         self.about_window(&ctx);
         self.note_window(&ctx);
+        self.voronoi_bounds_window(&ctx);
 
         // End of frame — try a debounced autosave. The debounce in
         // `maybe_autosave` means a flurry of edits still results in at

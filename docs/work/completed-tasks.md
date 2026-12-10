@@ -362,3 +362,35 @@
 - **Completed:** 2026-11-27T05:46:40Z
 - **Files modified:** apps/carbide-ui/Cargo.lock, apps/carbide-ui/src/ribbon.rs, apps/carbide-ui/src/app/mod.rs, apps/carbide-ui/src/app/demos.rs, apps/carbide-ui/src/app/commands.rs, apps/carbide-ui/src/app/io.rs
 - **Commit:** `f90cfdd6b5dfa0479f7758513a3186478411beac`
+
+
+## T-001 (sprint 17)
+- **Description:** Implement `WorkbookEngine::{add_voronoi_seed, remove_voronoi_seed, set_voronoi_bounds}` with shared `apply_voronoi_config` (atomic validation before mutation, sheet-scoped `self.native` invalidation, and sheet-scoped volatile/DAG evaluation preserving sibling sheets), `remap_voronoi_formula_refs` (compacting `V(n)` and `V(a):V(b)` refs with `REF_DELETED` invalidation), and full unit + `.crbd` v2 persistence + native cache tests across default, `--features native`, and `--features python`.
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:33:00Z
+- **Files modified:** crates/carbide-formula/src/engine.rs, crates/carbide-formula/tests/persistence.rs
+- **Commit:** `767baec4e5c8010b1591c7935b6201881c71f13e`
+
+
+## T-002 (sprint 17)
+- **Description:** Add `VoronoiViewport`, `VORONOI_ZOOM_{MIN,MAX,STEP}`, panic-free narrow-bounds clamping in `apply_seed_drag`, `apply_seed_drag_scaled`, `pop_out_widget_center_scaled`, `cells_in_screen_rect_vp`, `remap_voronoi_ui_on_delete`, and `VoronoiBoundsDraft` with 6 headless unit tests in `apps/carbide-ui/src/app/voronoi_helpers.rs` (324/324 UI tests passing, 686 lines).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:36:10Z
+- **Files modified:** apps/carbide-ui/src/app/voronoi_helpers.rs
+- **Commit:** `04b342dd0dfe1f9055af8ed1f46c9757c629d399`
+
+
+## T-003 (sprint 17)
+- **Description:** Wire `VoronoiRibbonState`, contextual Voronoi ribbon controls (`+ Seed`, `Delete`, `Bounds…`, `Freeze Seeds`, `−`/`%`/`+` zoom via dedicated `RibbonAction::VoronoiZoom*`), `Voronoi bounds` dialog (`dialogs.rs`), add-seed mode banner (`mod.rs`), Escape/Freeze disarm, and `CarbideApp::{add_voronoi_seed_at, delete_voronoi_seed, apply_voronoi_bounds}` with full selection/history/marquee cleanup across `ribbon.rs`, `app/mod.rs`, `app/demos.rs`, `app/dialogs.rs`, and `app/commands.rs` (324/324 UI tests green).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:40:30Z
+- **Files modified:** apps/carbide-ui/src/ribbon.rs, apps/carbide-ui/src/app/mod.rs, apps/carbide-ui/src/app/demos.rs, apps/carbide-ui/src/app/dialogs.rs, apps/carbide-ui/src/app/commands.rs
+- **Commit:** `9aa9997bfff9790223e711c3c581ce861ce7a67b`
+
+
+## T-004 (sprint 17)
+- **Description:** Project Voronoi rendering and interactions (`cell_under`, hover tooltips, bounds rectangle stroke, cell polygons/text/notes/selections/cut-marquees, marquee drag via `cells_in_screen_rect_vp`, widget placement via `pop_out_widget_center_scaled`, seed handles via `apply_seed_drag_scaled`, and in-cell edit overlay) through `VoronoiViewport` in `render_voronoi.rs`, add `Ctrl + scroll` zoom, click-to-place add-seed suppression of widgets/handles/marquee/select/formula mode, exact secondary-click context-menu actions (`Add seed here`, `Delete seed V(k)`, `Edit bounds…`), and `rebind_sheet_ids` selection clamping/dialog reset in `io.rs` (324/324 UI tests, `wasm32-unknown-unknown` clippy `-D warnings` + build clean, max 819 lines, zero `allow`s).
+- **Intent:** [INT-0007](../intents/INT-0007-voronoi-editing-completeness.md)
+- **Completed:** 2026-12-10T16:42:30Z
+- **Files modified:** apps/carbide-ui/src/app/render_voronoi.rs, apps/carbide-ui/src/app/io.rs, apps/carbide-ui/src/app/voronoi_helpers.rs, apps/carbide-ui/src/app/dialogs.rs
+- **Commit:** `0d4b30e1dd837049519437ce6b3cb3a7db870a32`

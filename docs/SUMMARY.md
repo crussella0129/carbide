@@ -7,6 +7,7 @@
   - [INT-0004: Dependency and toolchain modernization](intents/INT-0004-dependency-and-toolchain-modernization.md)
   - [INT-0005: Post-rename product roadmap](intents/INT-0005-post-rename-product-roadmap.md)
   - [INT-0006: CSV and .xlsx spreadsheet import](intents/INT-0006-csv-and-xlsx-import.md)
+  - [INT-0007: Voronoi editing completeness](intents/INT-0007-voronoi-editing-completeness.md)
 - [Tasks](work/tasks.md)
 - [Completed tasks](work/completed-tasks.md)
 - [Sprint 0](sprints/s0/sprint-meta.md)
@@ -26,3 +27,4 @@
 - [Sprint 14](sprints/s14/sprint-meta.md)
 - [Sprint 15](sprints/s15/sprint-meta.md)
 - [Sprint 16](sprints/s16/sprint-meta.md)
+- [Sprint 17](sprints/s17/sprint-meta.md)

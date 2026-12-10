@@ -14,8 +14,10 @@ use carbide_core::{
     WorkbookId, WorkbookMeta,
 };
 use carbide_tess::square::SquareCoord;
-use carbide_tess::voronoi::VoronoiLattice;
-use carbide_tess::{LatticeConfig, LatticeHandle, LatticeKind, ParsedCoord, VoronoiConfig};
+use carbide_tess::voronoi::{VoronoiCoord, VoronoiLattice};
+use carbide_tess::{
+    Lattice, LatticeConfig, LatticeHandle, LatticeKind, ParsedCoord, VoronoiConfig,
+};
 use hashbrown::HashMap;
 
 pub struct WorkbookEngine {
@@ -915,72 +917,46 @@ impl WorkbookEngine {
         }
     }
 
-    /// Replace a Voronoi sheet's seed set, re-evaluating every cell against
-    /// the new geometry. Bounds are preserved (this mutates seeds only).
-    /// Returns the cells whose values may have changed.
-    ///
-    /// Correctness (ADR-012): a seed move changes geometry, not formula
-    /// text, so the static `:NEIGHBORS`/radius DAG edges resolved at edit
-    /// time are stale. We therefore rebuild the whole DAG — re-resolving
-    /// every cell's dependencies against the *new* lattice via
-    /// [`Self::rebuild_dag`] — and then recompute, rather than fanning out
-    /// from the moved seed over the stale graph.
-    pub fn set_voronoi_seeds(
+    fn voronoi_config_for(&self, sheet: SheetId) -> Result<VoronoiConfig, SetCellError> {
+        let s = self
+            .workbook
+            .sheets
+            .get(&sheet)
+            .ok_or(SetCellError::NoSheet(sheet))?;
+        if s.lattice != LatticeKind::Voronoi {
+            return Err(SetCellError::UnsupportedLattice(s.lattice));
+        }
+        Ok(match &s.lattice_config {
+            Some(LatticeConfig::Voronoi(cfg)) => cfg.clone(),
+            _ => VoronoiConfig::from(&VoronoiLattice::default()),
+        })
+    }
+
+    /// Validate and apply a new [`VoronoiConfig`] to `sheet`, rebuild the DAG
+    /// (since geometry-dependent `NEIGHBORS`/`RADIUS` edges may have shifted),
+    /// and recompute `sheet` plus its volatile/downstream dependents without
+    /// mutating sibling sheets.
+    fn apply_voronoi_config(
         &mut self,
         sheet: SheetId,
-        seeds: Vec<[f32; 2]>,
+        cfg: VoronoiConfig,
     ) -> Result<Vec<CellRef>, SetCellError> {
-        // The target sheet must exist and be Voronoi.
-        let existing = {
-            let s = self
-                .workbook
-                .sheets
-                .get(&sheet)
-                .ok_or(SetCellError::NoSheet(sheet))?;
-            if s.lattice != LatticeKind::Voronoi {
-                return Err(SetCellError::UnsupportedLattice(s.lattice));
-            }
-            s.lattice_config.clone()
-        };
-        // Preserve the sheet's current bounds + frozen flag from the
-        // existing config (default lattice's bounds + `frozen=false` if
-        // unset). Pattern-match by ref so we don't partially move.
-        let (bounds, frozen) = match &existing {
-            Some(LatticeConfig::Voronoi(cfg)) => (cfg.bounds, cfg.frozen),
-            _ => (
-                VoronoiConfig::from(&VoronoiLattice::default()).bounds,
-                false,
-            ),
-        };
-        let cfg = VoronoiConfig {
-            seeds,
-            bounds,
-            frozen,
-        };
-        // Validate BEFORE mutating so a reject (coincident/degenerate) leaves
-        // the stored config untouched.
         cfg.to_lattice()
             .map_err(|e| SetCellError::BadLatticeConfig(format!("{e}")))?;
-        // Commit the new config.
-        self.workbook
+        let sheet_mut = self
+            .workbook
             .sheets
             .get_mut(&sheet)
-            .expect("sheet existence checked above")
-            .lattice_config = Some(LatticeConfig::Voronoi(cfg));
+            .ok_or(SetCellError::NoSheet(sheet))?;
+        sheet_mut.lattice_config = Some(LatticeConfig::Voronoi(cfg));
 
-        // Re-resolve every cell's geometry-dependent dependencies against the
-        // new lattice, then recompute. `volatile` is keyed by formula source
-        // (unchanged by a seed move), so it is intentionally left intact.
+        // Re-resolve geometry-dependent dependencies against the new lattice.
         self.dag = Dag::new();
         self.compiled.clear();
         #[cfg(feature = "native")]
-        self.native.clear();
+        self.native.retain(|k, _| k.sheet != sheet);
         self.rebuild_dag()?;
 
-        // Every cell on this sheet may have changed (its geometry moved), as
-        // may their downstream dependents (possibly on other sheets). Build
-        // the dirty set as the union of each sheet cell's dirty closure, in
-        // topological order, mirroring `set_cell`'s recompute + volatile pass.
         let roots: Vec<CellRef> = self
             .workbook
             .sheets
@@ -1003,23 +979,163 @@ impl WorkbookEngine {
         }
         let order = self.dag.topo_order(dirty.clone());
         let mut changed = Vec::with_capacity(order.len());
+        let mut evaluated: std::collections::HashSet<CellRef> = std::collections::HashSet::new();
         for c in &order {
             self.recompute(c);
+            evaluated.insert(c.clone());
             changed.push(c.clone());
         }
         for c in &dirty {
             if !order.contains(c) {
                 self.recompute(c);
+                evaluated.insert(c.clone());
                 changed.push(c.clone());
             }
         }
-        for c in self.volatile.clone() {
-            if !changed.contains(&c) {
-                self.recompute(&c);
-                changed.push(c);
+        // Scope the trailing volatile pass (and their dependents) to `sheet`
+        // so sibling sheets such as Hex's `=RANDBETWEEN(...)` are never mutated.
+        let mut vol_dirty: Vec<CellRef> = Vec::new();
+        let mut vol_seen: std::collections::HashSet<CellRef> = std::collections::HashSet::new();
+        for v in self
+            .volatile
+            .iter()
+            .filter(|c| c.sheet == sheet)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            for d in self.dag.dirty_closure(&v) {
+                if !evaluated.contains(&d) && vol_seen.insert(d.clone()) {
+                    vol_dirty.push(d);
+                }
+            }
+        }
+        let vol_order = self.dag.topo_order(vol_dirty.clone());
+        for c in &vol_order {
+            self.recompute(c);
+            evaluated.insert(c.clone());
+            changed.push(c.clone());
+        }
+        for c in &vol_dirty {
+            if !evaluated.contains(c) {
+                self.recompute(c);
+                changed.push(c.clone());
             }
         }
         Ok(changed)
+    }
+
+    /// Replace a Voronoi sheet's seed set, re-evaluating every cell against
+    /// the new geometry. Bounds and frozen flag are preserved.
+    pub fn set_voronoi_seeds(
+        &mut self,
+        sheet: SheetId,
+        seeds: Vec<[f32; 2]>,
+    ) -> Result<Vec<CellRef>, SetCellError> {
+        let mut cfg = self.voronoi_config_for(sheet)?;
+        cfg.seeds = seeds;
+        self.apply_voronoi_config(sheet, cfg)
+    }
+
+    /// Append a new Voronoi seed at `pos` inside the sheet's current bounds,
+    /// returning its newly assigned [`VoronoiCoord`] (`V(N-1)`). Rejects
+    /// non-finite, out-of-bounds, or coincident positions before mutating.
+    pub fn add_voronoi_seed(
+        &mut self,
+        sheet: SheetId,
+        pos: [f32; 2],
+    ) -> Result<VoronoiCoord, SetCellError> {
+        let mut cfg = self.voronoi_config_for(sheet)?;
+        if !pos[0].is_finite()
+            || !pos[1].is_finite()
+            || pos[0] < cfg.bounds[0]
+            || pos[0] > cfg.bounds[2]
+            || pos[1] < cfg.bounds[1]
+            || pos[1] > cfg.bounds[3]
+        {
+            return Err(SetCellError::BadLatticeConfig(
+                "voronoi: seed position is outside bounds".into(),
+            ));
+        }
+        cfg.seeds.push(pos);
+        let new_coord = VoronoiCoord((cfg.seeds.len() - 1) as u32);
+        self.apply_voronoi_config(sheet, cfg)?;
+        Ok(new_coord)
+    }
+
+    /// Remove Voronoi seed `index`, compacting higher `V(i)` cells down by 1,
+    /// rewriting `V(n)` and `V(a):V(b)` formula references (`REF_DELETED`
+    /// -> `#REF!` for references to the deleted seed), and recomputing.
+    /// Refuses out-of-range indices and deleting the last remaining seed.
+    pub fn remove_voronoi_seed(
+        &mut self,
+        sheet: SheetId,
+        index: u32,
+    ) -> Result<Vec<CellRef>, SetCellError> {
+        let mut cfg = self.voronoi_config_for(sheet)?;
+        if (index as usize) >= cfg.seeds.len() {
+            return Err(SetCellError::BadAddress(format!("V({index})")));
+        }
+        if cfg.seeds.len() <= 1 {
+            return Err(SetCellError::BadLatticeConfig(
+                "voronoi: cannot delete the last remaining seed".into(),
+            ));
+        }
+        let old_lattice = cfg
+            .to_lattice()
+            .map_err(|e| SetCellError::BadLatticeConfig(format!("{e}")))?;
+        cfg.seeds.remove(index as usize);
+        cfg.to_lattice()
+            .map_err(|e| SetCellError::BadLatticeConfig(format!("{e}")))?;
+
+        let sheet_ref = self
+            .workbook
+            .sheets
+            .get_mut(&sheet)
+            .ok_or(SetCellError::NoSheet(sheet))?;
+        let old_cells = std::mem::take(&mut sheet_ref.cells);
+        let mut remapped: HashMap<String, Cell> = HashMap::with_capacity(old_cells.len());
+        for (addr, mut cell) in old_cells {
+            let new_addr = match old_lattice.parse_address(&addr) {
+                Ok(VoronoiCoord(i)) if i == index => continue,
+                Ok(VoronoiCoord(i)) if i > index => format!("V({})", i - 1),
+                Ok(VoronoiCoord(i)) => format!("V({i})"),
+                Err(_) => addr,
+            };
+            if let Some(src) = cell.source.take() {
+                cell.source = Some(remap_voronoi_formula_refs(&src, index));
+            }
+            remapped.insert(new_addr, cell);
+        }
+        sheet_ref.cells = remapped;
+        self.apply_voronoi_config(sheet, cfg)
+    }
+
+    /// Update the Voronoi sheet's bounding box `[min_x, min_y, max_x, max_y]`,
+    /// clamping any seeds that fall outside the new box cleanly inside it.
+    pub fn set_voronoi_bounds(
+        &mut self,
+        sheet: SheetId,
+        bounds: [f32; 4],
+    ) -> Result<Vec<CellRef>, SetCellError> {
+        if !bounds.iter().all(|v| v.is_finite()) || bounds[0] >= bounds[2] || bounds[1] >= bounds[3]
+        {
+            return Err(SetCellError::BadLatticeConfig(
+                "voronoi: bounds are degenerate".into(),
+            ));
+        }
+        let mut cfg = self.voronoi_config_for(sheet)?;
+        let inset_x = 2.0_f32.min((bounds[2] - bounds[0]) * 0.1);
+        let inset_y = 2.0_f32.min((bounds[3] - bounds[1]) * 0.1);
+        for seed in &mut cfg.seeds {
+            if seed[0] < bounds[0] || seed[0] > bounds[2] {
+                seed[0] = seed[0].clamp(bounds[0] + inset_x, bounds[2] - inset_x);
+            }
+            if seed[1] < bounds[1] || seed[1] > bounds[3] {
+                seed[1] = seed[1].clamp(bounds[1] + inset_y, bounds[3] - inset_y);
+            }
+        }
+        cfg.bounds = bounds;
+        self.apply_voronoi_config(sheet, cfg)
     }
 
     /// The current Voronoi lattice for `sheet`, built from its stored config
@@ -1192,6 +1308,124 @@ fn empty_workbook() -> Workbook {
         sheet_order: Vec::new(),
         sheets: HashMap::new(),
     }
+}
+
+/// Parse a Voronoi `V(<digits>)` token starting at byte index `i`, rejecting
+/// prefixed or dotted identifiers such as `MYV(2)` or `A.V(2)`.
+fn parse_voronoi_token(bytes: &[u8], i: usize) -> Option<(u32, usize)> {
+    let ch = *bytes.get(i)?;
+    if ch != b'V' && ch != b'v' {
+        return None;
+    }
+    if i > 0 {
+        let prev = bytes[i - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'.' {
+            return None;
+        }
+    }
+    if bytes.get(i + 1) != Some(&b'(') {
+        return None;
+    }
+    let mut j = i + 2;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    let digit_start = j;
+    while j < bytes.len() && bytes[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j == digit_start {
+        return None;
+    }
+    let num_str = std::str::from_utf8(&bytes[digit_start..j]).ok()?;
+    let idx = num_str.parse::<u32>().ok()?;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b')') {
+        return None;
+    }
+    Some((idx, j + 1))
+}
+
+/// Rewrite `V(n)` and `V(a):V(b)` Voronoi references inside an `=`-prefixed
+/// formula after deleting seed `removed`, shifting indices above `removed` down
+/// by 1 and turning references exclusively targeting `removed` into `REF_DELETED`.
+pub(crate) fn remap_voronoi_formula_refs(src: &str, removed: u32) -> String {
+    if !src.trim_start().starts_with('=') {
+        return src.to_string();
+    }
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            out.push('"');
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        out.push_str("\"\"");
+                        i += 2;
+                    } else {
+                        out.push('"');
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    let ch = src[i..].chars().next().expect("valid utf8 boundary");
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            continue;
+        }
+        if let Some((a, after_a)) = parse_voronoi_token(bytes, i) {
+            let mut k = after_a;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if bytes.get(k) == Some(&b':') {
+                k += 1;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if let Some((b, after_b)) = parse_voronoi_token(bytes, k) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    if removed < lo {
+                        out.push_str(&format!("V({}):V({})", a - 1, b - 1));
+                    } else if removed > hi {
+                        out.push_str(&src[i..after_b]);
+                    } else if lo == hi && lo == removed {
+                        out.push_str("REF_DELETED");
+                    } else {
+                        let new_hi = hi - 1;
+                        if a <= b {
+                            out.push_str(&format!("V({lo}):V({new_hi})"));
+                        } else {
+                            out.push_str(&format!("V({new_hi}):V({lo})"));
+                        }
+                    }
+                    i = after_b;
+                    continue;
+                }
+            }
+            if a < removed {
+                out.push_str(&format!("V({a})"));
+            } else if a == removed {
+                out.push_str("REF_DELETED");
+            } else {
+                out.push_str(&format!("V({})", a - 1));
+            }
+            i = after_a;
+            continue;
+        }
+        let ch = src[i..].chars().next().expect("valid utf8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2569,5 +2803,169 @@ mod tests {
             reloaded.voronoi_frozen(sid),
             "frozen flag must survive save_bytes → open_bytes"
         );
+    }
+
+    // --- Sprint 17 T-001: Voronoi seed add/remove, formula remap & bounds ---
+
+    #[test]
+    fn add_voronoi_seed_appends_recomputes_and_validates() {
+        let mut eng = WorkbookEngine::new();
+        eng.new_workbook();
+        let sid = eng.add_sheet("V", LatticeKind::Voronoi);
+        eng.set_voronoi_seeds(sid, vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]])
+            .unwrap();
+        eng.set_cell(sid, "V(1)", Some("10")).unwrap();
+        eng.set_cell(sid, "V(2)", Some("10")).unwrap();
+        eng.set_cell(sid, "V(0)", Some("=SUM(NEIGHBORS(V(0)))"))
+            .unwrap();
+        assert_eq!(
+            eng.get_cell(sid, "V(0)").unwrap().value,
+            CellValue::Number(20.0)
+        );
+
+        // Append V(3) outside the hull? Wait: at (50, 50) vs inside (7, 7) with default bounds [-200..200].
+        let new_coord = eng.add_voronoi_seed(sid, [7.0, 7.0]).unwrap();
+        assert_eq!(new_coord, VoronoiCoord(3));
+        eng.set_cell(sid, "V(3)", Some("10")).unwrap();
+        assert_eq!(
+            eng.get_cell(sid, "V(0)").unwrap().value,
+            CellValue::Number(30.0)
+        );
+
+        // Out-of-bounds, non-finite, and coincident additions fail without mutating.
+        let before = stored_seeds(&eng, sid);
+        assert!(matches!(
+            eng.add_voronoi_seed(sid, [300.0, 0.0]),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+        assert!(matches!(
+            eng.add_voronoi_seed(sid, [f32::NAN, 0.0]),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+        assert!(matches!(
+            eng.add_voronoi_seed(sid, [7.0, 7.0]),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+        assert_eq!(stored_seeds(&eng, sid), before);
+    }
+
+    #[test]
+    fn remap_voronoi_formula_refs_handles_edge_cases() {
+        assert_eq!(
+            remap_voronoi_formula_refs("V(2) stays literal", 1),
+            "V(2) stays literal"
+        );
+        assert_eq!(
+            remap_voronoi_formula_refs("=V(0) + V(1) + V(2) + V( 3 )", 1),
+            "=V(0) + REF_DELETED + V(1) + V(2)"
+        );
+        assert_eq!(
+            remap_voronoi_formula_refs("=SUM(v(1):V(3)) + MYV(2) + A.V(2)", 1),
+            "=SUM(V(1):V(2)) + MYV(2) + A.V(2)"
+        );
+        assert_eq!(
+            remap_voronoi_formula_refs("=SUM(V(4):V(2))", 3),
+            "=SUM(V(3):V(2))"
+        );
+        assert_eq!(
+            remap_voronoi_formula_refs("=SUM(V(2):V(2))", 2),
+            "=SUM(REF_DELETED)"
+        );
+        assert_eq!(
+            remap_voronoi_formula_refs("=\"keep \"\"V(1)\"\"\" & V(1)", 1),
+            "=\"keep \"\"V(1)\"\"\" & REF_DELETED"
+        );
+    }
+
+    #[test]
+    fn remove_voronoi_seed_compacts_remaps_and_invalidates_deleted_refs() {
+        let mut eng = WorkbookEngine::new();
+        eng.new_workbook();
+        let sid = eng.add_sheet("V", LatticeKind::Voronoi);
+        eng.set_voronoi_seeds(
+            sid,
+            vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0], [20.0, 20.0]],
+        )
+        .unwrap();
+        eng.set_cell(sid, "V(0)", Some("5")).unwrap();
+        eng.set_cell(sid, "V(1)", Some("100")).unwrap();
+        eng.set_cell(sid, "V(2)", Some("=V(0) + V(3)")).unwrap();
+        eng.set_cell(sid, "V(3)", Some("10")).unwrap();
+        eng.set_cell(sid, "V(0)", Some("=V(1)")).unwrap();
+        assert_eq!(
+            eng.get_cell(sid, "V(0)").unwrap().value,
+            CellValue::Number(100.0)
+        );
+
+        // Delete V(1): old V(2)->V(1), old V(3)->V(2); V(0) now gets #REF! (REF_DELETED).
+        eng.remove_voronoi_seed(sid, 1).unwrap();
+        assert_eq!(eng.voronoi_lattice(sid).unwrap().len(), 3);
+        assert_eq!(
+            eng.get_cell(sid, "V(0)").unwrap().value,
+            CellValue::Error(CellError::Ref)
+        );
+        // Old V(3) became V(2) == 10, old V(2) became V(1) == `=V(0)+V(2)` -> `#REF!` because V(0) is `#REF!`.
+        assert_eq!(
+            eng.get_cell(sid, "V(2)").unwrap().value,
+            CellValue::Number(10.0)
+        );
+        assert_eq!(
+            eng.get_cell(sid, "V(1)").unwrap().source.as_deref(),
+            Some("=V(0) + V(2)")
+        );
+
+        // Re-adding a seed must NOT resurrect REF_DELETED in V(0)!
+        eng.add_voronoi_seed(sid, [10.0, 10.0]).unwrap();
+        assert_eq!(
+            eng.get_cell(sid, "V(0)").unwrap().value,
+            CellValue::Error(CellError::Ref)
+        );
+
+        // Out-of-range index fails cleanly.
+        assert!(matches!(
+            eng.remove_voronoi_seed(sid, 99),
+            Err(SetCellError::BadAddress(_))
+        ));
+
+        // Cannot delete down to zero seeds.
+        let sid2 = eng.add_sheet("Single", LatticeKind::Voronoi);
+        eng.set_voronoi_seeds(sid2, vec![[0.0, 0.0]]).unwrap();
+        assert!(matches!(
+            eng.remove_voronoi_seed(sid2, 0),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+    }
+
+    #[test]
+    fn set_voronoi_bounds_clamps_out_of_bounds_and_rejects_degenerate() {
+        let mut eng = WorkbookEngine::new();
+        eng.new_workbook();
+        let sid = eng.add_sheet("V", LatticeKind::Voronoi);
+        eng.set_voronoi_seeds(sid, vec![[-150.0, -150.0], [10.0, 10.0], [150.0, 150.0]])
+            .unwrap();
+        eng.set_voronoi_frozen(sid, true).unwrap();
+
+        // Tighten bounds: in-bounds [10, 10] stays exact; out-of-bounds clamp cleanly inside.
+        eng.set_voronoi_bounds(sid, [-50.0, -50.0, 50.0, 50.0])
+            .unwrap();
+        let lat = eng.voronoi_lattice(sid).unwrap();
+        assert_eq!(lat.bounds.min.x, -50.0);
+        assert_eq!(lat.bounds.max.y, 50.0);
+        assert_eq!((lat.seeds[1].x, lat.seeds[1].y), (10.0, 10.0));
+        assert!(lat.seeds[0].x >= -50.0 && lat.seeds[0].x <= 50.0);
+        assert!(lat.seeds[2].x >= -50.0 && lat.seeds[2].x <= 50.0);
+        assert!(eng.voronoi_frozen(sid));
+
+        // Degenerate or coincident-collapse bounds reject cleanly without mutation.
+        let before_seeds = stored_seeds(&eng, sid);
+        assert!(matches!(
+            eng.set_voronoi_bounds(sid, [10.0, 0.0, 10.0, 10.0]),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+        assert!(matches!(
+            eng.set_voronoi_bounds(sid, [0.0, 0.0, 1e-9, 1e-9]),
+            Err(SetCellError::BadLatticeConfig(_))
+        ));
+        assert_eq!(stored_seeds(&eng, sid), before_seeds);
     }
 }
