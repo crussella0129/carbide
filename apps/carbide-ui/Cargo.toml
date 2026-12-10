@@ -11,7 +11,7 @@ description = "Carbide's pure-Rust front-end — an egui/eframe app, native and 
 [workspace]
 
 [dependencies]
-eframe = "0.37"
+eframe = "0.38"
 egui = "0.37"
 carbide-core = { path = "../../crates/carbide-core" }
 carbide-tess = { path = "../../crates/carbide-tess" }
