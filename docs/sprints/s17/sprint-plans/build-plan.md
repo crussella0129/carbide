@@ -24,7 +24,7 @@
 
 ## Execution Sequence
 
-### T-001 (sprint 17): Implement `WorkbookEngine` Voronoi seed add/remove, formula remapping, and bounds editing
+### T-001: Implement `WorkbookEngine` Voronoi seed add/remove, formula remapping, and bounds editing
 - **Intent:** [INT-0007](../../../intents/INT-0007-voronoi-editing-completeness.md)
 - **Touches:** `crates/carbide-formula/src/engine.rs`, `crates/carbide-formula/tests/persistence.rs`
 - **Depends on:** (none)
@@ -35,7 +35,7 @@
   - **WHEN** `set_voronoi_bounds(sheet, bounds)` receives finite non-degenerate `[min_x, min_y, max_x, max_y]`, **THEN** it **SHALL** clamp out-of-bounds seeds cleanly inside the new bounds (preserving in-bounds seeds), reject coincident collapse before mutation, recompute sheet dependents, and preserve the new bounds and seeds across `.crbd` v2 `save_bytes`/`open_bytes`.
 - **Notes:** Verify default workspace + `--features native` (including a native cache invalidation test on seed deletion) + `--features python` all pass with zero warnings.
 
-### T-002 (sprint 17): Add zoom-aware `VoronoiViewport`, safe drag clamping, scaled pop-out, bounds draft, and UI remap helpers
+### T-002: Add zoom-aware `VoronoiViewport`, safe drag clamping, scaled pop-out, bounds draft, and UI remap helpers
 - **Intent:** [INT-0007](../../../intents/INT-0007-voronoi-editing-completeness.md)
 - **Touches:** `apps/carbide-ui/src/app/voronoi_helpers.rs`
 - **Depends on:** T-001
@@ -45,7 +45,7 @@
   - **WHEN** `apply_seed_drag_scaled`, `pop_out_widget_center_scaled`, `cells_in_screen_rect_vp`, `remap_voronoi_ui_on_delete`, and `VoronoiBoundsDraft::parse` run in unit tests (including narrow bounds `[0.0, 0.0, 4.0, 4.0]`, zoom `0.5x`/`2.0x`, deleted middle seed across `FormatMap`/`Widgets`/`NoteMap`, and invalid/inverted bounds strings), **THEN** all operations **SHALL** succeed without panicking, preserve existing helper signatures in `app/tests.rs`, and pass all assertions.
 - **Notes:** Keep existing `apply_seed_drag`, `pop_out_widget_center`, and `cells_in_screen_rect` intact so existing tests in `app/tests.rs` continue compiling unchanged.
 
-### T-003 (sprint 17): Wire Voronoi ribbon controls, bounds dialog, and `CarbideApp` seed/bounds/zoom commands
+### T-003: Wire Voronoi ribbon controls, bounds dialog, and `CarbideApp` seed/bounds/zoom commands
 - **Intent:** [INT-0007](../../../intents/INT-0007-voronoi-editing-completeness.md)
 - **Touches:** `apps/carbide-ui/src/ribbon.rs`, `apps/carbide-ui/src/app/mod.rs`, `apps/carbide-ui/src/app/demos.rs`, `apps/carbide-ui/src/app/commands.rs`, `apps/carbide-ui/src/app/dialogs.rs`
 - **Depends on:** T-002
@@ -55,7 +55,7 @@
   - **WHEN** the user triggers add-seed, delete-seed, edit-bounds, zoom (`RibbonAction::VoronoiZoom*`), or freeze toggle, **THEN** `CarbideApp` **SHALL** sync `voronoi_lattice`, compact `voronoi.formats`/`voronoi_widgets`/`voronoi_notes`, collapse `self.voronoi.selection` to a valid clamped `VoronoiCoord` (clearing `Selection.extra`, resetting `anchor`, clearing `voronoi_visit_history` and `voronoi_marquee_start`, and clamping in `rebind_sheet_ids` too per `C-002`), clear stale edit/history/formula/note/cut state, refresh Find if open, disarm add-seed mode on Escape or Freeze, call `mark_dirty()`, and surface validation errors inline in `Voronoi bounds` or non-fatally in the UI banner.
 - **Notes:** Use `ribbon::VoronoiRibbonState` struct so `ribbon::ribbon` stays within Clippy's argument-count limit without `#[allow(clippy::too_many_arguments)]`; keep `RibbonAction::VoronoiZoom{In,Out,Reset}` separate from global `RibbonAction::{ZoomIn,ZoomOut,ResetZoom}` (`C-005`).
 
-### T-004 (sprint 17): Project Voronoi rendering & interactions through `VoronoiViewport`, add bounds frame & context menu
+### T-004: Project Voronoi rendering & interactions through `VoronoiViewport`, add bounds frame & context menu
 - **Intent:** [INT-0007](../../../intents/INT-0007-voronoi-editing-completeness.md)
 - **Touches:** `apps/carbide-ui/src/app/render_voronoi.rs`, `apps/carbide-ui/src/app/io.rs`, `apps/carbide-ui/src/app/mod.rs`
 - **Depends on:** T-003
